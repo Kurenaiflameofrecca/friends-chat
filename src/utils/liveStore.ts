@@ -47,6 +47,18 @@ function emitLiveChanged() {
   window.dispatchEvent(new CustomEvent('fc:live-changed'));
 }
 
+function pushLiveStreamsCloud(streams: LiveStreamSession[]): void {
+  try {
+    void fetch('/api/cloud/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ liveStreams: streams.slice(0, 50) }),
+    }).catch(() => {});
+  } catch {
+    // Ignore network sync error
+  }
+}
+
 export function getLiveStreams(): LiveStreamSession[] {
   try {
     const raw = localStorage.getItem(LIVE_STORAGE_KEY);
@@ -56,10 +68,21 @@ export function getLiveStreams(): LiveStreamSession[] {
   }
 }
 
-export function saveLiveStreams(streams: LiveStreamSession[]): void {
+export function applyCloudLiveStreams(streams: LiveStreamSession[]): void {
   try {
     localStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(streams.slice(0, 50)));
     emitLiveChanged();
+  } catch (err) {
+    console.error('Failed to apply cloud live streams', err);
+  }
+}
+
+export function saveLiveStreams(streams: LiveStreamSession[]): void {
+  try {
+    const sliced = streams.slice(0, 50);
+    localStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(sliced));
+    emitLiveChanged();
+    pushLiveStreamsCloud(sliced);
   } catch (err) {
     console.error('Failed to save live streams', err);
   }

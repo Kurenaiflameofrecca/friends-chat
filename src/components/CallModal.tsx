@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Phone,
   PhoneOff,
@@ -14,6 +14,7 @@ import {
   Sparkles,
   ExternalLink,
   PenTool,
+  Volume2,
 } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 import { Avatar } from './Avatar';
@@ -32,6 +33,7 @@ export function CallModal() {
     peerUser,
     localStream,
     remoteStream,
+    isMediaConnected,
     isMuted,
     isCameraOff,
     peerMuted,
@@ -61,6 +63,7 @@ export function CallModal() {
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const miniLocalVideoRef = useRef<HTMLVideoElement>(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
 
   const isSharingMedia = isScreenSharing || isWhiteboardSharing;
   const hasLocalVideo = Boolean(localStream && localStream.getVideoTracks().length > 0 && !isCameraOff);
@@ -69,20 +72,42 @@ export function CallModal() {
   useEffect(() => {
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = hasLocalVideo ? localStream : null;
+      if (hasLocalVideo) void localVideoRef.current.play().catch(() => {});
     }
     if (miniLocalVideoRef.current) {
       miniLocalVideoRef.current.srcObject = hasLocalVideo ? localStream : null;
+      if (hasLocalVideo) void miniLocalVideoRef.current.play().catch(() => {});
     }
   }, [localStream, hasLocalVideo, isMinimized, callStatus]);
 
   useEffect(() => {
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = hasRemoteVideo ? remoteStream : null;
+      if (hasRemoteVideo) {
+        void remoteVideoRef.current.play().catch(() => {});
+      }
     }
     if (remoteAudioRef.current) {
       remoteAudioRef.current.srcObject = remoteStream || null;
+      if (remoteStream && remoteStream.getAudioTracks().length > 0) {
+        void remoteAudioRef.current
+          .play()
+          .then(() => setAudioBlocked(false))
+          .catch(() => setAudioBlocked(true));
+      } else {
+        setAudioBlocked(false);
+      }
     }
   }, [remoteStream, hasRemoteVideo, isMinimized, callStatus]);
+
+  const handleUnlockAudio = () => {
+    if (remoteAudioRef.current) {
+      void remoteAudioRef.current
+        .play()
+        .then(() => setAudioBlocked(false))
+        .catch(() => {});
+    }
+  };
 
   if (callStatus === 'idle' || !peerUser) return null;
 
@@ -245,7 +270,9 @@ export function CallModal() {
                     }`}
                   />
                   {callStatus === 'connected'
-                    ? `${callType === 'video' ? 'Video Call' : 'Audio Call'} • ${formatTimer(callDuration)}`
+                    ? `${callType === 'video' ? 'Video Call' : 'Audio Call'} • ${
+                        isMediaConnected || remoteStream ? formatTimer(callDuration) : 'Connecting voice...'
+                      }`
                     : callType === 'video'
                     ? 'Video calling...'
                     : 'Calling...'}
@@ -328,6 +355,7 @@ export function CallModal() {
                   ref={remoteVideoRef}
                   autoPlay
                   playsInline
+                  muted
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -369,6 +397,17 @@ export function CallModal() {
                   )}
                 </div>
               )
+            )}
+
+            {audioBlocked && callStatus === 'connected' && (
+              <button
+                type="button"
+                onClick={handleUnlockAudio}
+                className="absolute top-16 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-4 py-2 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold shadow-xl animate-bounce cursor-pointer"
+              >
+                <Volume2 size={15} />
+                Tap to Enable Speaker Audio
+              </button>
             )}
 
             {/* Local Camera / Self PiP Preview */}

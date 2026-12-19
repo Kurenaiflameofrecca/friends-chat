@@ -1,9 +1,11 @@
 import 'dotenv/config';
 import express from 'express';
 import type { Request, Response } from 'express';
+import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI } from '@google/genai';
 
 const geminiAi = new GoogleGenAI({
@@ -441,7 +443,7 @@ async function startServer() {
     });
   });
 
-  // Full online cloud data store for messages, posts, conversations across mobile & laptop
+  // Full online cloud data store for messages, posts, conversations, and live streams across mobile & laptop
   const CLOUD_DATA_FILE = path.join(DATA_DIR, 'cloud-store.json');
   interface CloudStore {
     messages: Array<Record<string, unknown>>;
@@ -449,6 +451,7 @@ async function startServer() {
     posts: Array<Record<string, unknown>>;
     comments: Array<Record<string, unknown>>;
     notifications: Array<Record<string, unknown>>;
+    liveStreams: Array<Record<string, unknown>>;
   }
 
   function loadCloudStore(): CloudStore {
@@ -462,12 +465,13 @@ async function startServer() {
           posts: Array.isArray(parsed.posts) ? parsed.posts : [],
           comments: Array.isArray(parsed.comments) ? parsed.comments : [],
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          liveStreams: Array.isArray(parsed.liveStreams) ? parsed.liveStreams : [],
         };
       }
     } catch {
       // Ignore
     }
-    return { messages: [], conversations: [], posts: [], comments: [], notifications: [] };
+    return { messages: [], conversations: [], posts: [], comments: [], notifications: [], liveStreams: [] };
   }
 
   let cloudStore: CloudStore = loadCloudStore();
@@ -483,19 +487,148 @@ async function startServer() {
     }
   }
 
+  function mergeById(
+    existing: Array<Record<string, unknown>>,
+    incoming: Array<Record<string, unknown>>
+  ): Array<Record<string, unknown>> {
+    const map = new Map<string, Record<string, unknown>>();
+    for (const item of existing) {
+      if (item && typeof item.id === 'string') map.set(item.id, item);
+    }
+    for (const item of incoming) {
+      if (item && typeof item.id === 'string') map.set(item.id, item);
+    }
+    return Array.from(map.values());
+  }
+
   app.get('/api/cloud/data', (_req: Request, res: Response) => {
     res.json(cloudStore);
   });
 
   app.post('/api/cloud/save', (req: Request, res: Response) => {
     const body = (req.body || {}) as Partial<CloudStore>;
-    if (body.messages) cloudStore.messages = body.messages;
-    if (body.conversations) cloudStore.conversations = body.conversations;
-    if (body.posts) cloudStore.posts = body.posts;
-    if (body.comments) cloudStore.comments = body.comments;
-    if (body.notifications) cloudStore.notifications = body.notifications;
+    if (Array.isArray(body.messages)) {
+      cloudStore.messages = mergeById(cloudStore.messages, body.messages);
+    }
+    if (Array.isArray(body.conversations)) {
+      const convMap = new Map<string, Record<string, unknown>>();
+      for (const c of cloudStore.conversations) {
+        if (c && typeof c.id === 'string') convMap.set(c.id, c);
+      }
+      for (const c of body.conversations) {
+        if (!c || typeof c.id !== 'string') continue;
+        const prev = convMap.get(c.id);
+        if (!prev) {
+          convMap.set(c.id, c);
+        } else {
+          const prevTime = new Date(String(prev.lastMessageTime || 0)).getTime();
+          const nextTime = new Date(String(c.lastMessageTime || 0)).getTime();
+          convMap.set(c.id, nextTime >= prevTime ? c : prev);
+        }
+      }
+      cloudStore.conversations = Array.from(convMap.values());
+    }
+    if (Array.isArray(body.posts)) cloudStore.posts = body.posts;
+    if (Array.isArray(body.comments)) cloudStore.comments = body.comments;
+    if (Array.isArray(body.notifications)) cloudStore.notifications = body.notifications;
+    if (Array.isArray(body.liveStreams)) cloudStore.liveStreams = body.liveStreams;
     saveCloudStore();
     res.json({ ok: true });
+  });
+
+  // Real-time WebRTC signaling relay (WebSocket + HTTP fallback) for cross-device Video/Audio Calls & Live Streams
+  interface QueuedSignal {
+    signalId: string;
+    payload: Record<string, unknown>;
+    queuedAt: number;
+  }
+
+  const SIGNAL_TTL_MS = 45000;
+  const userCallSockets = new Map<string, Set<WebSocket>>();
+  const pendingCallSignals = new Map<string, QueuedSignal[]>();
+  const seenSignalIds = new Map<string, number>();
+
+  function pruneExpiredSignals() {
+    const cutoff = Date.now() - SIGNAL_TTL_MS;
+    for (const [id, ts] of seenSignalIds.entries()) {
+      if (ts < cutoff) seenSignalIds.delete(id);
+    }
+    for (const [uid, queue] of pendingCallSignals.entries()) {
+      const fresh = queue.filter((q) => q.queuedAt >= cutoff);
+      if (fresh.length === 0) {
+        pendingCallSignals.delete(uid);
+      } else if (fresh.length !== queue.length) {
+        pendingCallSignals.set(uid, fresh);
+      }
+    }
+  }
+
+  function dispatchCallSignal(rawSignal: Record<string, unknown>, explicitSignalId?: string): { ok: boolean; delivered: number } {
+    if (!rawSignal || typeof rawSignal !== 'object') {
+      return { ok: false, delivered: 0 };
+    }
+    const toUserId = typeof rawSignal.toUserId === 'string' ? rawSignal.toUserId.trim() : '';
+    if (!toUserId) {
+      return { ok: false, delivered: 0 };
+    }
+
+    const signalId =
+      explicitSignalId ||
+      (typeof rawSignal.signalId === 'string' && rawSignal.signalId) ||
+      `sig_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    if (seenSignalIds.has(signalId)) {
+      return { ok: true, delivered: 0 };
+    }
+    seenSignalIds.set(signalId, Date.now());
+    pruneExpiredSignals();
+
+    const envelopePayload: Record<string, unknown> = { ...rawSignal, signalId };
+    const wsFrame = JSON.stringify({ type: 'signal', signalId, data: envelopePayload });
+
+    let delivered = 0;
+    const sockets = userCallSockets.get(toUserId);
+    if (sockets) {
+      for (const ws of sockets) {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(wsFrame);
+            delivered += 1;
+          } catch {
+            // Will be cleaned up on close/ping
+          }
+        }
+      }
+    }
+
+    // Queue in pending signals as fallback for cellular/reconnecting HTTP polling
+    const existingQueue = pendingCallSignals.get(toUserId) || [];
+    existingQueue.push({ signalId, payload: envelopePayload, queuedAt: Date.now() });
+    if (existingQueue.length > 120) {
+      existingQueue.splice(0, existingQueue.length - 120);
+    }
+    pendingCallSignals.set(toUserId, existingQueue);
+
+    return { ok: true, delivered };
+  }
+
+  app.post('/api/calls/signal', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { signalId?: string; signal?: Record<string, unknown> } & Record<string, unknown>;
+    const raw = body.signal && typeof body.signal === 'object' ? body.signal : body;
+    const result = dispatchCallSignal(raw, typeof body.signalId === 'string' ? body.signalId : undefined);
+    res.json(result);
+  });
+
+  app.get('/api/calls/poll', (req: Request, res: Response) => {
+    const userId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+    if (!userId) {
+      res.json({ signals: [] });
+      return;
+    }
+    pruneExpiredSignals();
+    const queue = pendingCallSignals.get(userId) || [];
+    pendingCallSignals.delete(userId);
+    res.json({ signals: queue.map((q) => q.payload) });
   });
 
   app.post('/api/sync/delete-user', (req: Request, res: Response) => {
@@ -557,7 +690,95 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = http.createServer(app);
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws/calls' });
+
+  interface AliveWebSocket extends WebSocket {
+    isAlive?: boolean;
+    boundUserId?: string;
+  }
+
+  wss.on('connection', (rawWs: WebSocket, req) => {
+    const ws = rawWs as AliveWebSocket;
+    ws.isAlive = true;
+
+    const reqUrl = new URL(req.url || '/ws/calls', `http://${req.headers.host || 'localhost'}`);
+    const userId = (reqUrl.searchParams.get('userId') || '').trim();
+
+    if (userId) {
+      ws.boundUserId = userId;
+      let set = userCallSockets.get(userId);
+      if (!set) {
+        set = new Set();
+        userCallSockets.set(userId, set);
+      }
+      set.add(ws);
+
+      // Flush any signals queued right before WS connected
+      pruneExpiredSignals();
+      const queued = pendingCallSignals.get(userId) || [];
+      for (const item of queued) {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({ type: 'signal', signalId: item.signalId, data: item.payload }));
+          } catch {
+            // Ignore send failure
+          }
+        }
+      }
+    }
+
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+
+    ws.on('message', (rawData) => {
+      try {
+        const parsed = JSON.parse(rawData.toString()) as {
+          type?: string;
+          signalId?: string;
+          data?: Record<string, unknown>;
+        };
+        if (parsed?.type === 'ping') {
+          ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+          return;
+        }
+        if (parsed?.type === 'signal' && parsed.data) {
+          dispatchCallSignal(parsed.data, parsed.signalId);
+        }
+      } catch {
+        // Ignore malformed WS frame
+      }
+    });
+
+    ws.on('close', () => {
+      if (ws.boundUserId) {
+        const set = userCallSockets.get(ws.boundUserId);
+        if (set) {
+          set.delete(ws);
+          if (set.size === 0) userCallSockets.delete(ws.boundUserId);
+        }
+      }
+    });
+  });
+
+  const wsHeartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      const ws = client as AliveWebSocket;
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }, 25000);
+
+  wss.on('close', () => {
+    clearInterval(wsHeartbeat);
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`FRIENDS CHAT server listening on http://0.0.0.0:${PORT}`);
   });
 }

@@ -10,6 +10,7 @@ import {
   setUserPassword,
   unhideDeviceAccount,
 } from '../utils/settingsStore';
+import { getLiveStreams, applyCloudLiveStreams } from '../utils/liveStore';
 
 export interface RegisterPayload {
   name?: string;
@@ -547,11 +548,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               changed = true;
             }
           }
-          if (Array.isArray(cloudData.posts)) {
+          if (Array.isArray(cloudData.posts) && cloudData.posts.length > 0) {
             const localPosts = db.getPosts();
             if (JSON.stringify(localPosts) !== JSON.stringify(cloudData.posts)) {
               db.savePosts(cloudData.posts as never);
               changed = true;
+            }
+          }
+          if (Array.isArray(cloudData.liveStreams)) {
+            const localLive = getLiveStreams();
+            if (JSON.stringify(localLive) !== JSON.stringify(cloudData.liveStreams)) {
+              applyCloudLiveStreams(cloudData.liveStreams as never);
             }
           }
           if (changed) {

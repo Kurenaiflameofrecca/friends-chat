@@ -7,6 +7,7 @@ import React, {
   useCallback,
 } from 'react';
 import { useAuth } from './AuthContext';
+import { RTC_CONFIG, RTCSignalBase, rtcSignaling } from '../utils/rtcSignaling';
 
 export type CallType = 'audio' | 'video';
 export type CallStatus = 'idle' | 'calling' | 'ringing' | 'connected';
@@ -21,6 +22,7 @@ export interface CallPeer {
 type SignalMessage =
   | {
       type: 'call-invite';
+      signalId?: string;
       callId: string;
       conversationId: string;
       callType: CallType;
@@ -31,6 +33,7 @@ type SignalMessage =
     }
   | {
       type: 'call-answer';
+      signalId?: string;
       callId: string;
       fromUserId: string;
       toUserId: string;
@@ -38,7 +41,26 @@ type SignalMessage =
       sentAt: number;
     }
   | {
+      type: 'call-renegotiate';
+      signalId?: string;
+      callId: string;
+      fromUserId: string;
+      toUserId: string;
+      sdp: RTCSessionDescriptionInit;
+      sentAt: number;
+    }
+  | {
+      type: 'call-renegotiate-answer';
+      signalId?: string;
+      callId: string;
+      fromUserId: string;
+      toUserId: string;
+      sdp: RTCSessionDescriptionInit;
+      sentAt: number;
+    }
+  | {
       type: 'call-ice';
+      signalId?: string;
       callId: string;
       fromUserId: string;
       toUserId: string;
@@ -47,6 +69,7 @@ type SignalMessage =
     }
   | {
       type: 'call-reject';
+      signalId?: string;
       callId: string;
       fromUserId: string;
       toUserId: string;
@@ -54,6 +77,7 @@ type SignalMessage =
     }
   | {
       type: 'call-end';
+      signalId?: string;
       callId: string;
       fromUserId: string;
       toUserId: string;
@@ -61,6 +85,7 @@ type SignalMessage =
     }
   | {
       type: 'call-media-state';
+      signalId?: string;
       callId: string;
       fromUserId: string;
       toUserId: string;
@@ -79,6 +104,7 @@ interface CallContextType {
   peerUser: CallPeer | null;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
+  isMediaConnected: boolean;
   isMuted: boolean;
   isCameraOff: boolean;
   peerMuted: boolean;
@@ -107,16 +133,6 @@ interface CallContextType {
 
 const CallContext = createContext<CallContextType | undefined>(undefined);
 
-const CHANNEL_NAME = 'fc_webrtc_calls_v1';
-const STORAGE_SIGNAL_KEY = 'fc_call_signal_v1';
-
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ],
-};
-
 function formatCallDurationText(seconds: number): string {
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
@@ -133,6 +149,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [peerUser, setPeerUser] = useState<CallPeer | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [isMediaConnected, setIsMediaConnected] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
   const [peerMuted, setPeerMuted] = useState(false);
@@ -151,7 +168,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const pendingOfferRef = useRef<RTCSessionDescriptionInit | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const channelRef = useRef<BroadcastChannel | null>(null);
+  const finishedCallIdsRef = useRef<Set<string>>(new Set());
   const ringIntervalRef = useRef<number | null>(null);
   const durationIntervalRef = useRef<number | null>(null);
   const isInitiatorRef = useRef(false);
@@ -187,6 +204,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     currentUserIdRef.current = currentUser.id;
   }, [currentUser.id]);
+
+  // Keep shared WebSocket + HTTP signaling active whenever user is signed in
+  useEffect(() => {
+    if (isAuthenticated && currentUser.id) {
+      rtcSignaling.start(currentUser.id);
+    } else {
+      rtcSignaling.stop();
+    }
+  }, [isAuthenticated, currentUser.id]);
 
   const stopRingTone = useCallback(() => {
     if (ringIntervalRef.current !== null) {
@@ -230,7 +256,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Manage ringing sound and connected timer
   useEffect(() => {
     stopRingTone();
     if (callStatus === 'calling' || callStatus === 'ringing') {
@@ -263,16 +288,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   }, [callStatus]);
 
   const sendSignal = useCallback((msg: SignalMessage) => {
-    try {
-      channelRef.current?.postMessage(msg);
-    } catch {
-      // Ignore BroadcastChannel errors
-    }
-    try {
-      localStorage.setItem(STORAGE_SIGNAL_KEY, JSON.stringify({ ...msg, nonce: Math.random() }));
-    } catch {
-      // Ignore storage quota errors
-    }
+    rtcSignaling.send(msg as unknown as RTCSignalBase);
   }, []);
 
   const cleanupMediaAndRtc = useCallback(() => {
@@ -293,6 +309,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       try {
         pcRef.current.onicecandidate = null;
         pcRef.current.ontrack = null;
+        pcRef.current.oniceconnectionstatechange = null;
         pcRef.current.onconnectionstatechange = null;
         pcRef.current.close();
       } catch {
@@ -304,6 +321,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     pendingIceRef.current = [];
     setLocalStream(null);
     setRemoteStream(null);
+    setIsMediaConnected(false);
     setIsMuted(false);
     setIsCameraOff(false);
     setPeerMuted(false);
@@ -316,6 +334,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   }, [stopRingTone]);
 
   const resetCallState = useCallback(() => {
+    if (callIdRef.current) {
+      finishedCallIdsRef.current.add(callIdRef.current);
+    }
     cleanupMediaAndRtc();
     setCallStatus('idle');
     setCallId(null);
@@ -349,18 +370,25 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setMediaNotice('Browser media devices unavailable. Continuing in audio-free mode.');
       return null;
     }
+    const audioConstraints: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: true,
+        audio: audioConstraints,
         video: type === 'video' ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       });
       setMediaNotice('');
       return stream;
     } catch {
-      // Fallback: if video was requested and camera failed/missing, try audio-only
       if (type === 'video') {
         try {
-          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          const audioOnly = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraints,
+            video: false,
+          });
           setIsCameraOff(true);
           setMediaNotice('Camera unavailable or blocked — connected with microphone only.');
           return audioOnly;
@@ -377,6 +405,34 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const renegotiateConnection = useCallback(
+    async (activeCallId: string, targetPeerId: string) => {
+      const pc = pcRef.current;
+      if (!pc || pc.signalingState !== 'stable') return;
+      try {
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: true,
+        });
+        await pc.setLocalDescription(offer);
+        const sdp = pc.localDescription
+          ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+          : offer;
+        sendSignal({
+          type: 'call-renegotiate',
+          callId: activeCallId,
+          fromUserId: currentUserIdRef.current,
+          toUserId: targetPeerId,
+          sdp,
+          sentAt: Date.now(),
+        });
+      } catch {
+        // Ignore transient renegotiation failure
+      }
+    },
+    [sendSignal]
+  );
+
   const createPeerConnection = useCallback(
     (activeCallId: string, targetPeerId: string, stream: MediaStream | null) => {
       if (typeof RTCPeerConnection === 'undefined') return null;
@@ -390,12 +446,20 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
       const incomingStream = new MediaStream();
       pc.ontrack = (event) => {
-        if (event.streams && event.streams[0]) {
-          setRemoteStream(event.streams[0]);
-        } else {
-          incomingStream.addTrack(event.track);
-          setRemoteStream(new MediaStream(incomingStream.getTracks()));
+        if (event.track) {
+          const alreadyAdded = incomingStream.getTracks().some((t) => t.id === event.track.id);
+          if (!alreadyAdded) {
+            incomingStream.addTrack(event.track);
+          }
         }
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach((t) => {
+            if (!incomingStream.getTracks().some((x) => x.id === t.id)) {
+              incomingStream.addTrack(t);
+            }
+          });
+        }
+        setRemoteStream(new MediaStream(incomingStream.getTracks()));
       };
 
       pc.onicecandidate = (event) => {
@@ -411,22 +475,40 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       };
 
+      pc.oniceconnectionstatechange = () => {
+        const state = pc.iceConnectionState;
+        if (state === 'connected' || state === 'completed') {
+          setIsMediaConnected(true);
+        } else if (state === 'disconnected') {
+          setIsMediaConnected(false);
+        } else if (state === 'failed') {
+          setIsMediaConnected(false);
+          if (typeof pc.restartIce === 'function') {
+            pc.restartIce();
+          }
+          if (isInitiatorRef.current) {
+            void renegotiateConnection(activeCallId, targetPeerId);
+          }
+        }
+      };
+
       pcRef.current = pc;
       return pc;
     },
-    [sendSignal]
+    [renegotiateConnection, sendSignal]
   );
 
-  // Incoming signaling listener across browser tabs
+  // Incoming signaling listener across WebSocket, HTTP polling, and browser tabs
   useEffect(() => {
-    const handleSignal = async (msg: SignalMessage) => {
+    const handleSignal = async (raw: RTCSignalBase) => {
+      const msg = raw as unknown as SignalMessage;
       if (!msg || !isAuthenticated) return;
       const myId = currentUserIdRef.current;
 
       if (msg.type === 'call-invite') {
         if (msg.toUserId !== myId) return;
-        // Ignore stale invites older than 20s or if already in another call
-        if (Date.now() - msg.sentAt > 20000) return;
+        if (finishedCallIdsRef.current.has(msg.callId)) return;
+        if (callIdRef.current === msg.callId) return;
         if (statusRef.current !== 'idle') {
           sendSignal({
             type: 'call-reject',
@@ -443,6 +525,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         isInitiatorRef.current = false;
         pendingOfferRef.current = msg.sdp;
         pendingIceRef.current = [];
+        setIsMediaConnected(false);
         setCallId(msg.callId);
         setCallType(msg.callType);
         setConversationId(ensuredConvId);
@@ -464,6 +547,37 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           }
         }
         setCallStatus('connected');
+      } else if (msg.type === 'call-renegotiate') {
+        if (msg.toUserId !== myId || msg.callId !== callIdRef.current) return;
+        if (pcRef.current && msg.sdp) {
+          try {
+            await pcRef.current.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            const answer = await pcRef.current.createAnswer();
+            await pcRef.current.setLocalDescription(answer);
+            const answerSdp = pcRef.current.localDescription
+              ? { type: pcRef.current.localDescription.type, sdp: pcRef.current.localDescription.sdp }
+              : answer;
+            sendSignal({
+              type: 'call-renegotiate-answer',
+              callId: msg.callId,
+              fromUserId: myId,
+              toUserId: msg.fromUserId,
+              sdp: answerSdp,
+              sentAt: Date.now(),
+            });
+          } catch {
+            // Ignore renegotiate race errors
+          }
+        }
+      } else if (msg.type === 'call-renegotiate-answer') {
+        if (msg.toUserId !== myId || msg.callId !== callIdRef.current) return;
+        if (pcRef.current && msg.sdp) {
+          try {
+            await pcRef.current.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+          } catch {
+            // Ignore renegotiate answer race errors
+          }
+        }
       } else if (msg.type === 'call-ice') {
         if (msg.toUserId !== myId || msg.callId !== callIdRef.current) return;
         if (pcRef.current && pcRef.current.remoteDescription) {
@@ -494,44 +608,21 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    let bc: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== 'undefined') {
-      bc = new BroadcastChannel(CHANNEL_NAME);
-      channelRef.current = bc;
-      bc.onmessage = (event) => {
-        void handleSignal(event.data as SignalMessage);
-      };
-    }
-
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key !== STORAGE_SIGNAL_KEY || !e.newValue) return;
-      try {
-        const parsed = JSON.parse(e.newValue) as SignalMessage;
-        void handleSignal(parsed);
-      } catch {
-        // Ignore malformed signal
-      }
-    };
-
-    window.addEventListener('storage', handleStorage);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      if (bc) {
-        bc.close();
-        channelRef.current = null;
-      }
-    };
+    return rtcSignaling.subscribe((msg) => {
+      void handleSignal(msg);
+    });
   }, [isAuthenticated, logCallMessage, resetCallState, sendSignal, startConversation]);
 
   const startCall = useCallback(
     async (peer: CallPeer, type: CallType, convId: string) => {
       if (statusRef.current !== 'idle') return;
 
-      const newCallId = `call_${Date.now()}`;
+      const newCallId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       hasLoggedCallRef.current = false;
       isInitiatorRef.current = true;
       pendingIceRef.current = [];
       pendingOfferRef.current = null;
+      setIsMediaConnected(false);
 
       setCallId(newCallId);
       setCallType(type);
@@ -544,7 +635,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       setCallStatus('calling');
 
       const stream = await acquireMedia(type);
-      // Verify call wasn't cancelled while awaiting permission prompt
       if (callIdRef.current && callIdRef.current !== newCallId) {
         stream?.getTracks().forEach((t) => t.stop());
         return;
@@ -564,7 +654,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             offerToReceiveVideo: type === 'video',
           });
           await pc.setLocalDescription(offer);
-          sdp = pc.localDescription ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp } : offer;
+          sdp = pc.localDescription
+            ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+            : offer;
         } catch {
           sdp = null;
         }
@@ -698,7 +790,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     const stream = localStreamRef.current;
 
     if (!nextCameraOff && (!stream || stream.getVideoTracks().length === 0)) {
-      // Upgrading from audio-only or camera-less state to video
       if (navigator.mediaDevices?.getUserMedia) {
         try {
           const camStream = await navigator.mediaDevices.getUserMedia({
@@ -713,7 +804,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
             setLocalStream(updatedStream);
             setCallType('video');
             if (pcRef.current) {
-              pcRef.current.addTrack(newTrack, updatedStream);
+              const videoSender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+              if (videoSender) {
+                await videoSender.replaceTrack(newTrack);
+              } else {
+                pcRef.current.addTrack(newTrack, updatedStream);
+                if (callIdRef.current && peerRef.current) {
+                  await renegotiateConnection(callIdRef.current, peerRef.current.id);
+                }
+              }
             }
           }
           setIsCameraOff(false);
@@ -743,7 +842,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         sentAt: Date.now(),
       });
     }
-  }, [currentUser.id, isCameraOff, isMuted, sendSignal]);
+  }, [currentUser.id, isCameraOff, isMuted, renegotiateConnection, sendSignal]);
 
   const stopScreenShare = useCallback(() => {
     if (screenStreamRef.current) {
@@ -790,6 +889,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
           await sender.replaceTrack(videoTrack);
         } else {
           pcRef.current.addTrack(videoTrack, stream);
+          if (callIdRef.current && peerRef.current) {
+            await renegotiateConnection(callIdRef.current, peerRef.current.id);
+          }
         }
       }
 
@@ -820,7 +922,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       };
     },
-    [currentUser.id, isMuted, sendSignal, stopScreenShare]
+    [currentUser.id, isMuted, renegotiateConnection, sendSignal, stopScreenShare]
   );
 
   const startWhiteboardMode = useCallback(() => {
@@ -909,7 +1011,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
   }, [attachSharedVideoStream, isEmbeddedFrame, isScreenSharing, isWhiteboardSharing, stopScreenShare]);
 
-  // Clean up media tracks on unmount
   useEffect(() => {
     return () => {
       cleanupMediaAndRtc();
@@ -926,6 +1027,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         peerUser,
         localStream,
         remoteStream,
+        isMediaConnected,
         isMuted,
         isCameraOff,
         peerMuted,
