@@ -661,7 +661,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!found) {
       return {
         success: false,
-        error: `No account found for "${trimmed}". Please double check your email, phone, or name, or click "Create new account".`,
+        error: 'Incorrect email, phone, or password. Please try again.',
       };
     }
 
@@ -685,8 +685,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!isCorrect) {
       return {
         success: false,
-        error: `Incorrect password for ${found.name}. Please try again, click "Show" to check what you typed, or reset it below.`,
-        user: found,
+        error: 'Incorrect email, phone, or password. Please try again.',
       };
     }
 
@@ -838,6 +837,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const switchUser = (userId: string) => {
+    if (userId !== currentUserIdRef.current) return;
     const u = db.getUsers().find(user => user.id === userId);
     if (u) {
       db.setCurrentUser(u.id);

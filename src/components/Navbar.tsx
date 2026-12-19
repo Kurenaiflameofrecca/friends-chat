@@ -24,7 +24,6 @@ import { FounderBadge } from './FounderBadge';
 export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
   const { 
     currentUser, 
-    users, 
     activeTab, 
     setActiveTab,
     canGoBack,
@@ -36,14 +35,12 @@ export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
     setActiveConversationId,
     markNotificationAsRead,
     markConversationAsRead,
-    switchUser,
     logout,
     setSelectedProfileUser
   } = useAuth();
 
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
-  const [showAccountSwitcher, setShowAccountSwitcher] = useState(false);
 
   const unreadNotifs = notifications.filter(n => n.userId === currentUser.id && !n.read).length;
 
@@ -332,42 +329,6 @@ export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
                   </div>
                   Settings & Privacy
                 </button>
-
-                <button
-                  onClick={() => setShowAccountSwitcher(!showAccountSwitcher)}
-                  className="w-full flex items-center justify-between p-2.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl text-sm text-gray-800 dark:text-gray-200 font-semibold transition-all"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-full bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 flex items-center justify-center">
-                      <Users size={16} />
-                    </div>
-                    Switch Account
-                  </div>
-                  <ChevronDown size={14} className={`transform transition-transform ${showAccountSwitcher ? 'rotate-180' : ''}`} />
-                </button>
-
-                {/* Account Switcher Sublist */}
-                {showAccountSwitcher && (
-                  <div className="pl-4 py-2 space-y-1 bg-gray-50 dark:bg-gray-950 rounded-xl my-1">
-                    {users.map(u => (
-                      <div
-                        key={u.id}
-                        onClick={() => {
-                          switchUser(u.id);
-                          setShowUserMenu(false);
-                          setShowAccountSwitcher(false);
-                        }}
-                        className={`flex items-center gap-2.5 p-2 rounded-xl cursor-pointer transition-all ${
-                          u.id === currentUser.id ? 'bg-blue-50 dark:bg-blue-900/40 text-blue-600 font-bold' : 'hover:bg-gray-200 dark:hover:bg-gray-800'
-                        }`}
-                      >
-                        <Avatar src={u.avatar} alt={u.name} className="w-7 h-7 rounded-full shrink-0" />
-                        <span className="text-xs truncate flex-1">{u.name}</span>
-                        {u.id === currentUser.id && u.isFounder && <FounderBadge size="xs" />}
-                      </div>
-                    ))}
-                  </div>
-                )}
 
                 <button
                   onClick={() => { logout(); setShowUserMenu(false); }}
