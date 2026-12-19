@@ -1,4 +1,4 @@
-const CACHE_NAME = 'friendschat-v2';
+const CACHE_NAME = 'friendschat-v3';
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',
@@ -34,10 +34,10 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/')) return;
   if (url.origin !== self.location.origin) return;
 
-  // Network-first for HTML navigation so app updates arrive immediately
+  // Network-first (bypassing HTTP disk cache) for HTML navigation so app updates arrive immediately
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           if (response && response.ok) {
             const copy = response.clone();
