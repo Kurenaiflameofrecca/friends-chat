@@ -284,29 +284,31 @@ export function SettingsPage() {
     }
   };
 
-  // Sync state when user switches account
+  // Sync state only when switching to a different account (not on 600ms background sync)
   useEffect(() => {
-    const loaded = getUserSettings(currentUser.id);
+    const fresh = db.getUsers().find((u) => u.id === currentUser.id) || currentUser;
+    const loaded = getUserSettings(fresh.id);
     setSettings(loaded);
     applyVisualPreferences(loaded);
     setAccountForm({
-      name: currentUser.name,
-      username: currentUser.username,
-      email: currentUser.email,
-      avatar: currentUser.avatar,
-      coverPhoto: currentUser.coverPhoto,
-      bio: currentUser.bio || '',
-      location: currentUser.location || '',
-      work: currentUser.work || '',
-      education: currentUser.education || '',
-      relationship: currentUser.relationship || 'Single',
-      birthday: currentUser.birthday || '',
-      gender: currentUser.gender || 'Prefer not to say',
+      name: fresh.name,
+      username: fresh.username,
+      email: fresh.email,
+      avatar: fresh.avatar,
+      coverPhoto: fresh.coverPhoto,
+      bio: fresh.bio || '',
+      location: fresh.location || '',
+      work: fresh.work || '',
+      education: fresh.education || '',
+      relationship: fresh.relationship || 'Single',
+      birthday: fresh.birthday || '',
+      gender: fresh.gender || 'Prefer not to say',
     });
     setCurrentPass('');
     setNewPass('');
     setConfirmPass('');
-  }, [currentUser]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser.id]);
 
   const showToast = (text: string, type: 'success' | 'error' = 'success') => {
     setToast({ type, text });
@@ -358,7 +360,7 @@ export function SettingsPage() {
       return;
     }
 
-    updateUserProfile({
+    const res = updateUserProfile({
       name: trimmedName,
       username: trimmedUsername,
       email: trimmedEmail,
@@ -372,6 +374,20 @@ export function SettingsPage() {
       birthday: accountForm.birthday,
       gender: accountForm.gender,
     });
+    if (!res.ok) {
+      showToast(res.error || 'Could not save account information.', 'error');
+      return;
+    }
+    setAccountForm((prev) => ({
+      ...prev,
+      name: trimmedName,
+      username: trimmedUsername,
+      email: trimmedEmail,
+      bio: prev.bio.trim(),
+      location: prev.location.trim(),
+      work: prev.work.trim(),
+      education: prev.education.trim(),
+    }));
     showToast('Account information saved!');
   };
 
@@ -735,7 +751,7 @@ export function SettingsPage() {
                       folder="users"
                       label="Upload Avatar"
                       helperText="Square image recommended"
-                      maxDimension={512}
+                      maxDimension={384}
                       previewClassName="h-32"
                       onUploadingChange={setIsUploadingPhoto}
                     />
@@ -748,7 +764,7 @@ export function SettingsPage() {
                       folder="users"
                       label="Upload Cover"
                       helperText="Landscape photo recommended"
-                      maxDimension={1280}
+                      maxDimension={960}
                       previewClassName="h-32"
                       onUploadingChange={setIsUploadingPhoto}
                     />

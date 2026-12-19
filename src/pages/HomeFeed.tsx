@@ -199,6 +199,9 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
         {/* Story Cards */}
         {stories.map((story, idx) => {
           const isViewed = story.views.includes(currentUser.id);
+          const storyUser = users.find((u) => u.id === story.userId);
+          const storyAvatar = storyUser?.avatar ?? story.authorAvatar;
+          const storyName = storyUser?.name ?? story.authorName;
           return (
             <button
               type="button"
@@ -214,8 +217,8 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                 }`}
               >
                 <Avatar
-                  src={story.authorAvatar}
-                  alt={story.authorName}
+                  src={storyAvatar}
+                  alt={storyName}
                   className="w-full h-full rounded-full"
                   iconSize={16}
                 />
@@ -226,7 +229,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                 </div>
               )}
               <span className="absolute bottom-2.5 left-2.5 right-2.5 text-white font-semibold text-xs drop-shadow truncate">
-                {story.userId === currentUser.id ? 'Your Story' : story.authorName}
+                {story.userId === currentUser.id ? 'Your Story' : storyName}
               </span>
             </button>
           );
@@ -438,6 +441,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
             const isSaved = savedSet.has(post.id);
             const mediaList = getPostMediaItems(post);
             const bgTheme = mediaList.length === 0 && !post.sharedPost && !isLiveRecapPost(post) ? getPostBgTheme(post.bgStyle) : undefined;
+            const liveAuthor = users.find((u) => u.id === post.userId || u.id === post.author.id) || post.author;
 
             return (
               <article
@@ -454,10 +458,10 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                     }}
                     className="flex items-center gap-3 cursor-pointer group min-w-0"
                   >
-                    <Avatar src={post.author.avatar} alt={post.author.name} className="w-10 h-10 rounded-full shrink-0" />
+                    <Avatar src={liveAuthor.avatar} alt={liveAuthor.name} className="w-10 h-10 rounded-full shrink-0" />
                     <div className="min-w-0">
                       <h4 className="font-bold text-slate-900 dark:text-white text-sm flex items-center gap-1.5 flex-wrap">
-                        <span className="group-hover:underline truncate">{post.author.name}</span>
+                        <span className="group-hover:underline truncate">{liveAuthor.name}</span>
                         {(post.author.id === currentUser.id || post.userId === currentUser.id) &&
                           currentUser.isFounder && <FounderBadge size="xs" />}
                         {post.feeling && (
@@ -612,6 +616,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                   {postComments.length > 0 && (
                     <div className="space-y-2">
                       {postComments.map((comment) => {
+                        const liveCommentAuthor = users.find((u) => u.id === comment.userId || u.id === comment.author.id) || comment.author;
                         const commentLikes = comment.likes || [];
                         const isCommentLiked = commentLikes.includes(currentUser.id);
                         const canDeleteComment =
@@ -621,15 +626,15 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                         return (
                           <div key={comment.id} className="flex items-start gap-2 group">
                             <Avatar
-                              src={comment.author.avatar}
-                              alt={comment.author.name}
+                              src={liveCommentAuthor.avatar}
+                              alt={liveCommentAuthor.name}
                               className="w-7 h-7 rounded-full mt-1 shrink-0"
                               iconSize={14}
                             />
                             <div className="flex-1 min-w-0">
                               <div className="inline-block max-w-full bg-white dark:bg-slate-800 border border-slate-200/70 dark:border-slate-700/70 rounded-2xl px-3 py-2 text-xs">
                                 <span className="font-bold text-slate-900 dark:text-white block">
-                                  {comment.author.name}
+                                  {liveCommentAuthor.name}
                                 </span>
                                 <span className="text-slate-700 dark:text-slate-300 break-words">
                                   {comment.content}

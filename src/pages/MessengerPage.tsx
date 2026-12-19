@@ -182,8 +182,15 @@ export function MessengerPage() {
   const activeMessages = messages.filter(m => m.conversationId === activeConversationId);
 
   const otherParticipantId = activeConv?.participantIds.find(id => id !== currentUser.id);
-  const otherParticipantInfo = otherParticipantId ? activeConv?.participants[otherParticipantId] : null;
   const otherParticipantUser = otherParticipantId ? users.find((u) => u.id === otherParticipantId) : undefined;
+  const fallbackParticipantInfo = otherParticipantId ? activeConv?.participants[otherParticipantId] : null;
+  const otherParticipantInfo = otherParticipantUser
+    ? {
+        name: otherParticipantUser.name,
+        avatar: otherParticipantUser.avatar,
+        isOnline: otherParticipantUser.isOnline,
+      }
+    : fallbackParticipantInfo;
 
   const userSettings = getUserSettings(currentUser.id);
   void settingsTick;
@@ -479,7 +486,8 @@ export function MessengerPage() {
     .filter(c => {
       if (!searchQuery.trim()) return true;
       const otherId = c.participantIds.find(id => id !== currentUser.id);
-      const name = otherId ? c.participants[otherId]?.name || '' : '';
+      const liveUser = otherId ? users.find((u) => u.id === otherId) : undefined;
+      const name = liveUser?.name || (otherId ? c.participants[otherId]?.name || '' : '');
       return name.toLowerCase().includes(searchQuery.toLowerCase());
     });
 
@@ -525,7 +533,11 @@ export function MessengerPage() {
           ) : (
             myConversations.map(conv => {
               const otherId = conv.participantIds.find(id => id !== currentUser.id);
-              const participant = otherId ? conv.participants[otherId] : null;
+              const liveUser = otherId ? users.find((u) => u.id === otherId) : undefined;
+              const fallbackP = otherId ? conv.participants[otherId] : null;
+              const participant = liveUser
+                ? { name: liveUser.name, avatar: liveUser.avatar, isOnline: liveUser.isOnline }
+                : fallbackP;
               const isSelected = conv.id === activeConversationId;
               const unreadCount = conv.unreadCount?.[currentUser.id] || 0;
 

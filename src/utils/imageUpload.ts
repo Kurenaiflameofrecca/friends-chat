@@ -99,9 +99,14 @@ export async function uploadImageFile(
     throw new Error(validationError);
   }
 
-  const maxDimension = options?.maxDimension ?? (folder === 'users' ? 800 : 1280);
-  const quality = options?.quality ?? 0.82;
-  const { blob, dataUrl } = await compressImage(file, maxDimension, quality);
+  const maxDimension = options?.maxDimension ?? (folder === 'users' ? 640 : 1280);
+  const quality = options?.quality ?? (folder === 'users' ? 0.78 : 0.82);
+  let { blob, dataUrl } = await compressImage(file, maxDimension, quality);
+
+  if (folder === 'users' && file.type !== 'image/gif' && dataUrl.length > 180_000) {
+    const smallerDim = Math.min(maxDimension, 560);
+    ({ blob, dataUrl } = await compressImage(file, smallerDim, 0.65));
+  }
 
   const currentFirebaseUser = auth.currentUser;
   if (currentFirebaseUser) {

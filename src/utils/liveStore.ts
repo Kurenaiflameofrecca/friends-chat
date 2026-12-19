@@ -164,6 +164,41 @@ export function deleteLiveStream(streamId: string): void {
   saveLiveStreams(streams.filter((s) => s.id !== streamId));
 }
 
+export function syncLiveStreamsUserMeta(
+  userId: string,
+  name: string,
+  username: string,
+  avatar: string
+): void {
+  const streams = getLiveStreams();
+  let changed = false;
+  const updated = streams.map((s) => {
+    let next = s;
+    if (
+      s.hostId === userId &&
+      (s.hostName !== name || s.hostUsername !== username || s.hostAvatar !== avatar)
+    ) {
+      changed = true;
+      next = { ...next, hostName: name, hostUsername: username, hostAvatar: avatar };
+    }
+    if (
+      next.comments?.some(
+        (c) => c.userId === userId && (c.userName !== name || c.userAvatar !== avatar)
+      )
+    ) {
+      changed = true;
+      next = {
+        ...next,
+        comments: next.comments.map((c) =>
+          c.userId === userId ? { ...c, userName: name, userAvatar: avatar } : c
+        ),
+      };
+    }
+    return next;
+  });
+  if (changed) saveLiveStreams(updated);
+}
+
 export function addLiveComment(streamId: string, comment: LiveComment): void {
   const streams = getLiveStreams();
   const updated = streams.map((s) =>

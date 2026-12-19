@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Camera,
   Edit3,
@@ -17,6 +17,8 @@ import {
   Pin,
   Bookmark,
   Users,
+  AlertCircle,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Post, User } from '../types';
@@ -72,33 +74,48 @@ export function ProfilePage() {
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const [commentInputs, setCommentInputs] = useState<{ [postId: string]: string }>({});
 
+  const [editError, setEditError] = useState('');
+  const [profileFeedback, setProfileFeedback] = useState('');
+  const avatarSectionRef = useRef<HTMLDivElement>(null);
+  const coverSectionRef = useRef<HTMLDivElement>(null);
+
   const [editForm, setEditForm] = useState({
     name: profileUser.name,
-    bio: profileUser.bio,
-    location: profileUser.location,
+    username: profileUser.username,
+    bio: profileUser.bio || '',
+    location: profileUser.location || '',
     work: profileUser.work || '',
     education: profileUser.education || '',
     relationship: profileUser.relationship || '',
-    avatar: profileUser.avatar,
-    coverPhoto: profileUser.coverPhoto,
+    avatar: profileUser.avatar || '',
+    coverPhoto: profileUser.coverPhoto || '',
   });
+
+  const openEditModal = (focusTarget?: 'avatar' | 'cover') => {
+    setEditError('');
+    setEditForm({
+      name: profileUser.name,
+      username: profileUser.username,
+      bio: profileUser.bio || '',
+      location: profileUser.location || '',
+      work: profileUser.work || '',
+      education: profileUser.education || '',
+      relationship: profileUser.relationship || '',
+      avatar: profileUser.avatar || '',
+      coverPhoto: profileUser.coverPhoto || '',
+    });
+    setShowEditModal(true);
+    if (focusTarget === 'avatar' || focusTarget === 'cover') {
+      window.setTimeout(() => {
+        const el = focusTarget === 'avatar' ? avatarSectionRef.current : coverSectionRef.current;
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 80);
+    }
+  };
 
   useEffect(() => {
     setActiveTabState('posts');
   }, [profileUser.id]);
-
-  useEffect(() => {
-    setEditForm({
-      name: profileUser.name,
-      bio: profileUser.bio,
-      location: profileUser.location,
-      work: profileUser.work || '',
-      education: profileUser.education || '',
-      relationship: profileUser.relationship || '',
-      avatar: profileUser.avatar,
-      coverPhoto: profileUser.coverPhoto,
-    });
-  }, [profileUser, showEditModal]);
 
   useEffect(() => {
     if (!lightboxImage) return;
@@ -152,8 +169,47 @@ export function ProfilePage() {
   const handleEditSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (isUploadingPhoto) return;
-    updateUserProfile(editForm);
+    setEditError('');
+
+    const trimmedName = editForm.name.trim();
+    const trimmedUsername = editForm.username.trim().replace(/^@/, '');
+    if (!trimmedName) {
+      setEditError('Full name cannot be empty.');
+      return;
+    }
+    if (!trimmedUsername) {
+      setEditError('Username cannot be empty.');
+      return;
+    }
+    const duplicate = users.find(
+      (u) => u.id !== currentUser.id && u.username.toLowerCase() === trimmedUsername.toLowerCase()
+    );
+    if (duplicate) {
+      setEditError('That username is already taken by another account.');
+      return;
+    }
+
+    const res = updateUserProfile({
+      name: trimmedName,
+      username: trimmedUsername,
+      bio: editForm.bio.trim(),
+      location: editForm.location.trim(),
+      work: editForm.work.trim(),
+      education: editForm.education.trim(),
+      relationship: editForm.relationship,
+      avatar: editForm.avatar,
+      coverPhoto: editForm.coverPhoto,
+    });
+    if (!res.ok) {
+      setEditError(res.error || 'Could not save profile changes.');
+      return;
+    }
+
     setShowEditModal(false);
+    setProfileFeedback('Profile updated!');
+    window.setTimeout(() => {
+      setProfileFeedback((cur) => (cur === 'Profile updated!' ? '' : cur));
+    }, 3000);
   };
 
   const handleCommentSubmit = (postId: string, e: React.FormEvent) => {
@@ -306,15 +362,16 @@ export function ProfilePage() {
             />
           </form>
           {postComments.map((c) => {
+            const cAuthor = users.find((u) => u.id === c.userId || u.id === c.author.id) || c.author;
             const cLikes = c.likes || [];
             const isCLiked = cLikes.includes(currentUser.id);
             const canDel = c.userId === currentUser.id || Boolean(currentUser.isFounder || currentUser.isAdmin);
             return (
               <div key={c.id} className="flex items-start gap-2 text-xs group">
-                <Avatar src={c.author.avatar} alt={c.author.name} className="w-6 h-6 rounded-full mt-0.5 shrink-0" iconSize={13} />
+                <Avatar src={cAuthor.avatar} alt={cAuthor.name} className="w-6 h-6 rounded-full mt-0.5 shrink-0" iconSize={13} />
                 <div className="flex-1 min-w-0">
                   <div className="inline-block bg-white dark:bg-slate-800 border border-slate-200/60 dark:border-slate-700/60 px-3 py-1.5 rounded-xl">
-                    <span className="font-bold text-slate-900 dark:text-white">{c.author.name}</span> {c.content}
+                    <span className="font-bold text-slate-900 dark:text-white">{cAuthor.name}</span> {c.content}
                   </div>
                   <div className="flex items-center gap-3 px-1.5 mt-0.5 text-[11px] text-slate-400">
                     <button
@@ -383,7 +440,7 @@ export function ProfilePage() {
             {isMe && (
               <button
                 type="button"
-                onClick={() => setShowEditModal(true)}
+                onClick={() => openEditModal('cover')}
                 className="absolute bottom-4 right-4 bg-white/95 dark:bg-slate-800/95 text-slate-900 dark:text-white px-3.5 py-2 rounded-xl font-semibold text-xs shadow-md hover:bg-white dark:hover:bg-slate-700 flex items-center gap-2 transition-colors cursor-pointer"
               >
                 <Camera size={16} />
@@ -414,7 +471,7 @@ export function ProfilePage() {
                 {isMe && (
                   <button
                     type="button"
-                    onClick={() => setShowEditModal(true)}
+                    onClick={() => openEditModal('avatar')}
                     title={profileUser.avatar ? 'Change profile picture' : 'Add profile picture'}
                     className="absolute bottom-2 right-2 w-9 h-9 bg-slate-200 dark:bg-slate-700 rounded-full flex items-center justify-center text-slate-800 dark:text-white hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors shadow cursor-pointer"
                   >
@@ -469,7 +526,7 @@ export function ProfilePage() {
               {isMe ? (
                 <button
                   type="button"
-                  onClick={() => setShowEditModal(true)}
+                  onClick={() => openEditModal()}
                   className="bg-blue-600 hover:bg-blue-700 text-white font-semibold px-4 py-2.5 rounded-xl shadow-xs flex items-center gap-2 text-sm transition-colors cursor-pointer"
                 >
                   <Edit3 size={16} />
@@ -570,7 +627,13 @@ export function ProfilePage() {
       </div>
 
       {/* Main Profile Body */}
-      <div className="max-w-5xl mx-auto px-4 mt-6">
+      <div className="max-w-5xl mx-auto px-4 mt-6 space-y-4">
+        {profileFeedback && (
+          <div className="flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold shadow-xs">
+            <CheckCircle2 size={16} />
+            <span>{profileFeedback}</span>
+          </div>
+        )}
         {activeTab === 'posts' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {/* Left Intro Card */}
@@ -638,7 +701,7 @@ export function ProfilePage() {
                 {isMe && (
                   <button
                     type="button"
-                    onClick={() => setShowEditModal(true)}
+                    onClick={() => openEditModal()}
                     className="w-full py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
                   >
                     Edit Details
@@ -831,14 +894,32 @@ export function ProfilePage() {
             </div>
 
             <form onSubmit={handleEditSubmit} className="p-4 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
-                <input
-                  type="text"
-                  value={editForm.name}
-                  onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
-                  className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl text-sm text-slate-900 dark:text-white border-none outline-none focus:ring-2 focus:ring-blue-500/30"
-                />
+              {editError && (
+                <div className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-semibold">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    value={editForm.name}
+                    onChange={(e) => setEditForm({ ...editForm, name: e.target.value })}
+                    className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl text-sm text-slate-900 dark:text-white border-none outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Username</label>
+                  <input
+                    type="text"
+                    value={editForm.username}
+                    onChange={(e) => setEditForm({ ...editForm, username: e.target.value })}
+                    className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl text-sm text-slate-900 dark:text-white border-none outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
               </div>
 
               <div>
@@ -899,7 +980,7 @@ export function ProfilePage() {
                 </div>
               </div>
 
-              <div>
+              <div ref={avatarSectionRef}>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Profile Picture</label>
                 <ImageUploadBox
                   value={editForm.avatar}
@@ -907,13 +988,13 @@ export function ProfilePage() {
                   folder="users"
                   label="Upload Profile Picture"
                   helperText="Choose a photo from your device"
-                  maxDimension={512}
+                  maxDimension={384}
                   previewClassName="h-36"
                   onUploadingChange={setIsUploadingPhoto}
                 />
               </div>
 
-              <div>
+              <div ref={coverSectionRef}>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Cover Photo</label>
                 <ImageUploadBox
                   value={editForm.coverPhoto}
@@ -921,7 +1002,7 @@ export function ProfilePage() {
                   folder="users"
                   label="Upload Cover Photo"
                   helperText="Recommended landscape photo"
-                  maxDimension={1280}
+                  maxDimension={960}
                   previewClassName="h-36"
                   onUploadingChange={setIsUploadingPhoto}
                 />

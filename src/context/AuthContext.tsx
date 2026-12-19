@@ -114,7 +114,7 @@ interface AuthContextType {
   register: (payload: RegisterPayload) => { ok: boolean; error?: string };
   logout: () => void;
   switchUser: (userId: string) => void;
-  updateUserProfile: (updated: Partial<User>) => void;
+  updateUserProfile: (updated: Partial<User>) => { ok: boolean; error?: string };
 
   createPost: (
     content: string,
@@ -438,15 +438,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }).catch(() => {});
   }, []);
 
-  const pushServerUpsertUser = useCallback((user: User) => {
-    void fetch('/api/sync/upsert-user', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ user }),
-    }).catch(() => {});
-  }, []);
-
   const lastServerVersionRef = useRef<number>(0);
+  const upsertLockRef = useRef<{ user: User; until: number } | null>(null);
+
+  const pushServerUpsertUser = useCallback(async (user: User) => {
+    try {
+      const res = await fetch('/api/sync/upsert-user', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { version?: number };
+        if (typeof data.version === 'number' && data.version > lastServerVersionRef.current) {
+          lastServerVersionRef.current = data.version;
+        }
+      }
+    } catch {
+      // Ignore network error; next merge/upsert will sync
+    }
+  }, []);
 
   const applyServerSyncPayload = useCallback(
     (payload: { initialized?: boolean; version?: number; users?: User[]; deletedUserIds?: string[] }) => {
@@ -492,12 +503,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         lastServerVersionRef.current = incomingVersion;
       }
 
-      const nextUsers = isNewerServerSnapshot
+      const baseUsers = isNewerServerSnapshot
         ? [...serverUsers, ...localOnlyUsers]
         : [
             ...localUsersAfterPurge.filter((u) => !allDeletedSet.has(u.id)),
             ...serverUsers.filter((su) => !localUsersAfterPurge.some((lu) => lu.id === su.id)),
           ];
+
+      const lock = upsertLockRef.current;
+      const activeLockUser = lock && Date.now() < lock.until ? lock.user : null;
+      if (lock && Date.now() >= lock.until) {
+        upsertLockRef.current = null;
+      }
+
+      const nextUsers =
+        activeLockUser && !allDeletedSet.has(activeLockUser.id)
+          ? baseUsers.some((u) => u.id === activeLockUser.id)
+            ? baseUsers.map((u) => (u.id === activeLockUser.id ? activeLockUser : u))
+            : [...baseUsers, activeLockUser]
+          : baseUsers;
 
       if (JSON.stringify(localUsersAfterPurge) !== JSON.stringify(nextUsers)) {
         db.saveUsers(nextUsers);
@@ -524,6 +548,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     showToastForUnreadMessage(currentUser.id);
   }, [isAuthenticated, currentUser.id, showToastForUnreadMessage]);
 
+  const hasInitializedCloudRef = useRef(false);
+
   const fetchServerSync = useCallback(async () => {
     await Promise.all([
       fetch('/api/sync/state?_=' + Date.now())
@@ -537,31 +563,106 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .then((cloudData) => {
           if (!cloudData) return;
           let changed = false;
-          if (Array.isArray(cloudData.messages)) {
-            const localMsgs = db.getMessages();
-            if (JSON.stringify(localMsgs) !== JSON.stringify(cloudData.messages)) {
-              db.saveMessages(cloudData.messages as never);
-              changed = true;
-            }
-          }
+          const uid = currentUserIdRef.current;
+
           if (Array.isArray(cloudData.conversations)) {
             const localConvs = db.getConversations();
             if (JSON.stringify(localConvs) !== JSON.stringify(cloudData.conversations)) {
-              db.saveConversations(cloudData.conversations as never);
+              db.saveConversations(cloudData.conversations as never, false);
               changed = true;
             }
           }
+
+          if (Array.isArray(cloudData.messages)) {
+            const localMsgs = db.getMessages();
+            const incomingMsgs = cloudData.messages as Message[];
+            if (JSON.stringify(localMsgs) !== JSON.stringify(incomingMsgs)) {
+              db.saveMessages(incomingMsgs, false);
+              changed = true;
+            }
+
+            if (!hasInitializedCloudRef.current) {
+              incomingMsgs.forEach((m) => seenMessageIdsRef.current.add(m.id));
+              hasInitializedCloudRef.current = true;
+            } else if (isAuthenticatedRef.current) {
+              const newIncoming = incomingMsgs.filter(
+                (m) => !seenMessageIdsRef.current.has(m.id) && m.senderId !== uid && !m.isUnsent
+              );
+              incomingMsgs.forEach((m) => seenMessageIdsRef.current.add(m.id));
+
+              const latestConvs = db.getConversations();
+              const myNewMsg = newIncoming.find((m) => {
+                const conv = latestConvs.find((c) => c.id === m.conversationId);
+                return conv?.participantIds.includes(uid);
+              });
+
+              if (myNewMsg) {
+                const isViewingSameChat =
+                  activeTabRef.current === 'messenger' &&
+                  activeConvRef.current === myNewMsg.conversationId;
+                if (!isViewingSameChat) {
+                  const prefs = getUserSettings(uid);
+                  const conv = latestConvs.find((c) => c.id === myNewMsg.conversationId);
+                  const sender = conv?.participants[myNewMsg.senderId];
+                  const hasText = Boolean(myNewMsg.text?.trim());
+                  const mediaType: MessageToastData['mediaType'] = hasText
+                    ? undefined
+                    : myNewMsg.audio
+                    ? myNewMsg.audio.type
+                    : myNewMsg.image
+                    ? 'image'
+                    : undefined;
+                  const preview = myNewMsg.marketplaceItem
+                    ? `🛍️ ${myNewMsg.marketplaceItem.title}: ${myNewMsg.text || 'Inquiry'}`
+                    : myNewMsg.sharedPost
+                    ? `Shared a post from ${myNewMsg.sharedPost.author.name}`
+                    : hasText
+                    ? myNewMsg.text
+                    : myNewMsg.audio
+                    ? myNewMsg.audio.type === 'music'
+                      ? myNewMsg.audio.name.replace(/\.(mp3|wav|m4a|ogg|aac|webm|flac|opus)$/i, '')
+                      : 'Sent a voice message'
+                    : 'Sent you a photo';
+
+                  if (prefs.messagePopups && !prefs.doNotDisturb) {
+                    setActiveMessageToast({
+                      id: myNewMsg.id,
+                      conversationId: myNewMsg.conversationId,
+                      senderName: sender?.name || 'Someone',
+                      senderAvatar: sender?.avatar || '',
+                      preview,
+                      isImageOnly: mediaType === 'image',
+                      mediaType,
+                      isOnline: Boolean(sender?.isOnline),
+                      createdAt: myNewMsg.createdAt,
+                    });
+                  }
+                  if (prefs.messageSound && !prefs.doNotDisturb) {
+                    playMessageChime(prefs.soundStyle, prefs.soundVolume);
+                  }
+                }
+              }
+            }
+          }
+
           if (Array.isArray(cloudData.posts) && cloudData.posts.length > 0) {
             const localPosts = db.getPosts();
             if (JSON.stringify(localPosts) !== JSON.stringify(cloudData.posts)) {
-              db.savePosts(cloudData.posts as never);
+              db.savePosts(cloudData.posts as never, false);
               changed = true;
             }
           }
           if (Array.isArray(cloudData.comments) && cloudData.comments.length > 0) {
             const localComments = db.getComments();
             if (JSON.stringify(localComments) !== JSON.stringify(cloudData.comments)) {
-              db.saveComments(cloudData.comments as never);
+              db.saveComments(cloudData.comments as never, false);
+              changed = true;
+            }
+          }
+          if (Array.isArray(cloudData.notifications) && cloudData.notifications.length > 0) {
+            const localNotifs = db.getNotifications();
+            if (JSON.stringify(localNotifs) !== JSON.stringify(cloudData.notifications)) {
+              db.saveNotifications(cloudData.notifications as never, false);
               changed = true;
             }
           }
@@ -854,7 +955,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .slice(0, 14) || 'member';
     let generatedUsername = baseHandle;
     let suffix = 1;
-    while (users.some((u) => u.username.toLowerCase() === generatedUsername.toLowerCase())) {
+    while (allUsers.some((u) => u.username.toLowerCase() === generatedUsername.toLowerCase())) {
       generatedUsername = `${baseHandle}${suffix++}`;
     }
 
@@ -926,12 +1027,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const updateUserProfile = (updated: Partial<User>) => {
-    const updatedUser = { ...currentUser, ...updated };
-    db.updateUser(updatedUser);
-    pushServerUpsertUser(updatedUser);
+  const updateUserProfile = (updated: Partial<User>): { ok: boolean; error?: string } => {
+    const uid = currentUserIdRef.current;
+    const baseUser = db.getUsers().find((u) => u.id === uid) || currentUser;
+    const nextEmail = (updated.email !== undefined ? updated.email : baseUser.email || '').trim();
+    const preserveFounder = Boolean(
+      baseUser.isFounder || nextEmail.toLowerCase() === FOUNDER_EMAIL
+    );
+    const updatedUser: User = {
+      ...baseUser,
+      ...updated,
+      id: baseUser.id,
+      email: nextEmail,
+      isFounder: preserveFounder ? true : Boolean(updated.isFounder ?? baseUser.isFounder),
+      isAdmin: preserveFounder ? true : Boolean(updated.isAdmin ?? baseUser.isAdmin),
+    };
+
+    upsertLockRef.current = { user: updatedUser, until: Date.now() + 4000 };
+    const result = db.updateUser(updatedUser);
+    if (!result.ok) {
+      upsertLockRef.current = null;
+      return result;
+    }
+
+    void pushServerUpsertUser(updatedUser);
     setCurrentUser(updatedUser);
-    refreshData();
+    setSelectedProfileUser((prev) => (prev?.id === updatedUser.id ? updatedUser : prev));
+    refreshData(updatedUser.id);
+    return { ok: true };
   };
 
   const createPost = (
@@ -1095,15 +1218,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const updateStatusNote = (note: string) => {
     const trimmed = note.trim().slice(0, 90);
-    const updatedUser: User = {
-      ...currentUser,
+    updateUserProfile({
       statusNote: trimmed || undefined,
       statusNoteUpdatedAt: trimmed ? new Date().toISOString() : undefined,
-    };
-    db.updateUser(updatedUser);
-    pushServerUpsertUser(updatedUser);
-    setCurrentUser(updatedUser);
-    refreshData();
+    });
   };
 
   const deletePost = (postId: string) => {

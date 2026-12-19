@@ -1,5 +1,6 @@
 import { User, Post, Comment, Conversation, Message, Notification, Story, Group, Page, Reel, ReelComment, MarketplaceItem, EventItem, Report, ReactionType } from '../types';
 import { removeUserPassword } from '../utils/settingsStore';
+import { syncLiveStreamsUserMeta } from '../utils/liveStore';
 
 export const FOUNDER_EMAIL = 'dareencutie22@gmail.com';
 
@@ -601,15 +602,17 @@ function pushCloudStore() {
   }
 }
 
-function setStorage<T>(key: string, data: T): void {
+function setStorage<T>(key: string, data: T, pushToCloud = true): boolean {
   try {
     localStorage.setItem(`fc_${key}`, JSON.stringify(data));
     getDbChannel()?.postMessage({ type: 'db-updated', key: `fc_${key}`, at: Date.now() });
-    if (['messages', 'conversations', 'posts', 'comments', 'notifications'].includes(key)) {
+    if (pushToCloud && ['messages', 'conversations', 'posts', 'comments', 'notifications'].includes(key)) {
       pushCloudStore();
     }
+    return true;
   } catch (e) {
     console.error('Storage error', e);
+    return false;
   }
 }
 
@@ -729,7 +732,7 @@ export const db = {
     }
     return upgraded;
   },
-  saveUsers: (users: User[]) => setStorage('users', users),
+  saveUsers: (users: User[]): boolean => setStorage('users', users),
 
   purgeUsersLocally: (userIds: string[]) => {
     if (userIds.length === 0) return;
@@ -809,19 +812,19 @@ export const db = {
     }
     return stored;
   },
-  savePosts: (posts: Post[]) => setStorage('posts', posts),
+  savePosts: (posts: Post[], pushToCloud = true) => setStorage('posts', posts, pushToCloud),
 
   getComments: (): Comment[] => getStorage('comments', INITIAL_COMMENTS),
-  saveComments: (comments: Comment[]) => setStorage('comments', comments),
+  saveComments: (comments: Comment[], pushToCloud = true) => setStorage('comments', comments, pushToCloud),
 
   getConversations: (): Conversation[] => getStorage('conversations', INITIAL_CONVERSATIONS),
-  saveConversations: (convs: Conversation[]) => setStorage('conversations', convs),
+  saveConversations: (convs: Conversation[], pushToCloud = true) => setStorage('conversations', convs, pushToCloud),
 
   getMessages: (): Message[] => getStorage('messages', INITIAL_MESSAGES),
-  saveMessages: (msgs: Message[]) => setStorage('messages', msgs),
+  saveMessages: (msgs: Message[], pushToCloud = true) => setStorage('messages', msgs, pushToCloud),
 
   getNotifications: (): Notification[] => getStorage('notifications', INITIAL_NOTIFICATIONS),
-  saveNotifications: (notifs: Notification[]) => setStorage('notifications', notifs),
+  saveNotifications: (notifs: Notification[], pushToCloud = true) => setStorage('notifications', notifs, pushToCloud),
 
   getStories: (): Story[] => getStorage('stories', INITIAL_STORIES),
   saveStories: (stories: Story[]) => setStorage('stories', stories),
@@ -873,13 +876,193 @@ export const db = {
     db.saveUsers(users);
   },
 
-  updateUser: (updatedUser: User) => {
+  updateUser: (updatedUser: User): { ok: boolean; error?: string } => {
     const users = db.getUsers();
-    const index = users.findIndex(u => u.id === updatedUser.id);
+    const isFounderAccount =
+      Boolean(updatedUser.isFounder) ||
+      (updatedUser.email && updatedUser.email.toLowerCase() === FOUNDER_EMAIL);
+    const normalizedUser: User = isFounderAccount
+      ? { ...updatedUser, isFounder: true, isAdmin: true }
+      : updatedUser;
+
+    const index = users.findIndex((u) => u.id === normalizedUser.id);
     if (index !== -1) {
-      users[index] = updatedUser;
-      db.saveUsers(users);
+      users[index] = normalizedUser;
+    } else if (normalizedUser.isFounder) {
+      users.unshift(normalizedUser);
+    } else {
+      users.push(normalizedUser);
     }
+
+    const saved = db.saveUsers(users);
+    if (!saved) {
+      return {
+        ok: false,
+        error: 'Browser storage is full. Please try a smaller profile or cover photo.',
+      };
+    }
+
+    // Propagate updated name, username, and avatar to existing posts, comments, conversations, notifications, stories, reels, and live streams
+    try {
+      const uid = normalizedUser.id;
+      const authorMeta = {
+        id: uid,
+        name: normalizedUser.name,
+        username: normalizedUser.username,
+        avatar: normalizedUser.avatar,
+      };
+
+      const posts = db.getPosts();
+      let postsChanged = false;
+      const nextPosts = posts.map((p) => {
+        let next = p;
+        if (
+          (p.userId === uid || p.author.id === uid) &&
+          (p.author.name !== authorMeta.name ||
+            p.author.username !== authorMeta.username ||
+            p.author.avatar !== authorMeta.avatar)
+        ) {
+          postsChanged = true;
+          next = { ...next, author: authorMeta };
+        }
+        if (
+          p.sharedPost &&
+          (p.sharedPost.userId === uid || p.sharedPost.author.id === uid) &&
+          (p.sharedPost.author.name !== authorMeta.name ||
+            p.sharedPost.author.username !== authorMeta.username ||
+            p.sharedPost.author.avatar !== authorMeta.avatar)
+        ) {
+          postsChanged = true;
+          next = {
+            ...next,
+            sharedPost: { ...p.sharedPost, author: authorMeta },
+          };
+        }
+        return next;
+      });
+      if (postsChanged) db.savePosts(nextPosts);
+
+      const comments = db.getComments();
+      let commentsChanged = false;
+      const nextComments = comments.map((c) => {
+        if (
+          (c.userId === uid || c.author.id === uid) &&
+          (c.author.name !== authorMeta.name ||
+            c.author.username !== authorMeta.username ||
+            c.author.avatar !== authorMeta.avatar)
+        ) {
+          commentsChanged = true;
+          return { ...c, author: authorMeta };
+        }
+        return c;
+      });
+      if (commentsChanged) db.saveComments(nextComments);
+
+      const convs = db.getConversations();
+      let convsChanged = false;
+      const nextConvs = convs.map((conv) => {
+        const existingP = conv.participants?.[uid];
+        if (
+          existingP &&
+          (existingP.name !== normalizedUser.name ||
+            existingP.avatar !== normalizedUser.avatar ||
+            existingP.isOnline !== normalizedUser.isOnline)
+        ) {
+          convsChanged = true;
+          return {
+            ...conv,
+            participants: {
+              ...conv.participants,
+              [uid]: {
+                name: normalizedUser.name,
+                avatar: normalizedUser.avatar,
+                isOnline: normalizedUser.isOnline,
+              },
+            },
+          };
+        }
+        return conv;
+      });
+      if (convsChanged) db.saveConversations(nextConvs);
+
+      const notifs = db.getNotifications();
+      let notifsChanged = false;
+      const nextNotifs = notifs.map((n) => {
+        if (
+          n.actor?.id === uid &&
+          (n.actor.name !== normalizedUser.name || n.actor.avatar !== normalizedUser.avatar)
+        ) {
+          notifsChanged = true;
+          return {
+            ...n,
+            actor: {
+              id: uid,
+              name: normalizedUser.name,
+              avatar: normalizedUser.avatar,
+            },
+          };
+        }
+        return n;
+      });
+      if (notifsChanged) db.saveNotifications(nextNotifs);
+
+      const stories = db.getStories();
+      let storiesChanged = false;
+      const nextStories = stories.map((s) => {
+        if (
+          s.userId === uid &&
+          (s.authorName !== normalizedUser.name || s.authorAvatar !== normalizedUser.avatar)
+        ) {
+          storiesChanged = true;
+          return { ...s, authorName: normalizedUser.name, authorAvatar: normalizedUser.avatar };
+        }
+        return s;
+      });
+      if (storiesChanged) db.saveStories(nextStories);
+
+      const reels = db.getReels();
+      let reelsChanged = false;
+      const nextReels = reels.map((r) => {
+        let next = r;
+        if (
+          r.userId === uid &&
+          (r.authorName !== normalizedUser.name || r.authorAvatar !== normalizedUser.avatar)
+        ) {
+          reelsChanged = true;
+          next = { ...next, authorName: normalizedUser.name, authorAvatar: normalizedUser.avatar };
+        }
+        if (
+          next.comments?.some(
+            (rc) =>
+              rc.userId === uid &&
+              (rc.authorName !== normalizedUser.name || rc.authorAvatar !== normalizedUser.avatar)
+          )
+        ) {
+          reelsChanged = true;
+          next = {
+            ...next,
+            comments: next.comments.map((rc) =>
+              rc.userId === uid
+                ? { ...rc, authorName: normalizedUser.name, authorAvatar: normalizedUser.avatar }
+                : rc
+            ),
+          };
+        }
+        return next;
+      });
+      if (reelsChanged) db.saveReels(nextReels);
+
+      syncLiveStreamsUserMeta(
+        uid,
+        normalizedUser.name,
+        normalizedUser.username,
+        normalizedUser.avatar
+      );
+    } catch {
+      // Non-fatal propagation error
+    }
+
+    return { ok: true };
   },
 
   addPost: (post: Post) => {
