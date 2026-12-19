@@ -441,6 +441,63 @@ async function startServer() {
     });
   });
 
+  // Full online cloud data store for messages, posts, conversations across mobile & laptop
+  const CLOUD_DATA_FILE = path.join(DATA_DIR, 'cloud-store.json');
+  interface CloudStore {
+    messages: Array<Record<string, unknown>>;
+    conversations: Array<Record<string, unknown>>;
+    posts: Array<Record<string, unknown>>;
+    comments: Array<Record<string, unknown>>;
+    notifications: Array<Record<string, unknown>>;
+  }
+
+  function loadCloudStore(): CloudStore {
+    try {
+      if (fs.existsSync(CLOUD_DATA_FILE)) {
+        const raw = fs.readFileSync(CLOUD_DATA_FILE, 'utf-8');
+        const parsed = JSON.parse(raw) as Partial<CloudStore>;
+        return {
+          messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+          conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
+          posts: Array.isArray(parsed.posts) ? parsed.posts : [],
+          comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+        };
+      }
+    } catch {
+      // Ignore
+    }
+    return { messages: [], conversations: [], posts: [], comments: [], notifications: [] };
+  }
+
+  let cloudStore: CloudStore = loadCloudStore();
+
+  function saveCloudStore() {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(CLOUD_DATA_FILE, JSON.stringify(cloudStore), 'utf-8');
+    } catch {
+      // Ignore
+    }
+  }
+
+  app.get('/api/cloud/data', (_req: Request, res: Response) => {
+    res.json(cloudStore);
+  });
+
+  app.post('/api/cloud/save', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Partial<CloudStore>;
+    if (body.messages) cloudStore.messages = body.messages;
+    if (body.conversations) cloudStore.conversations = body.conversations;
+    if (body.posts) cloudStore.posts = body.posts;
+    if (body.comments) cloudStore.comments = body.comments;
+    if (body.notifications) cloudStore.notifications = body.notifications;
+    saveCloudStore();
+    res.json({ ok: true });
+  });
+
   app.post('/api/sync/delete-user', (req: Request, res: Response) => {
     const body = (req.body || {}) as { userId?: string; actorId?: string; actorEmail?: string };
     const targetId = body.userId;

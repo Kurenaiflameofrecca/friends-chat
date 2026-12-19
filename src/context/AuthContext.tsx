@@ -527,6 +527,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (data) applyServerSyncPayload(data);
         })
         .catch(() => {});
+
+      void fetch('/api/cloud/data')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((cloudData) => {
+          if (!cloudData) return;
+          let changed = false;
+          if (Array.isArray(cloudData.messages)) {
+            const localMsgs = db.getMessages();
+            if (JSON.stringify(localMsgs) !== JSON.stringify(cloudData.messages)) {
+              db.saveMessages(cloudData.messages as never);
+              changed = true;
+            }
+          }
+          if (Array.isArray(cloudData.conversations)) {
+            const localConvs = db.getConversations();
+            if (JSON.stringify(localConvs) !== JSON.stringify(cloudData.conversations)) {
+              db.saveConversations(cloudData.conversations as never);
+              changed = true;
+            }
+          }
+          if (Array.isArray(cloudData.posts)) {
+            const localPosts = db.getPosts();
+            if (JSON.stringify(localPosts) !== JSON.stringify(cloudData.posts)) {
+              db.savePosts(cloudData.posts as never);
+              changed = true;
+            }
+          }
+          if (changed) {
+            refreshData(currentUserIdRef.current);
+          }
+        })
+        .catch(() => {});
     };
 
     fetchServerSync();

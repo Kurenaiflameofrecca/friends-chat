@@ -582,10 +582,32 @@ function getStorage<T>(key: string, initial: T): T {
   }
 }
 
+function pushCloudStore() {
+  try {
+    const payload = {
+      messages: getStorage('messages', INITIAL_MESSAGES),
+      conversations: getStorage('conversations', INITIAL_CONVERSATIONS),
+      posts: getStorage('posts', INITIAL_POSTS),
+      comments: getStorage('comments', INITIAL_COMMENTS),
+      notifications: getStorage('notifications', INITIAL_NOTIFICATIONS),
+    };
+    void fetch('/api/cloud/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch {
+    // Ignore
+  }
+}
+
 function setStorage<T>(key: string, data: T): void {
   try {
     localStorage.setItem(`fc_${key}`, JSON.stringify(data));
     getDbChannel()?.postMessage({ type: 'db-updated', key: `fc_${key}`, at: Date.now() });
+    if (['messages', 'conversations', 'posts', 'comments', 'notifications'].includes(key)) {
+      pushCloudStore();
+    }
   } catch (e) {
     console.error('Storage error', e);
   }
