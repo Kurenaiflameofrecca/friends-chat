@@ -27,6 +27,7 @@ export function Sidebar() {
     unreadMessagesCount,
     activeTab,
     setActiveTab,
+    refreshHomeFeed,
     setSelectedProfileUser,
   } = useAuth();
   const unreadNotifs = notifications.filter((n) => n.userId === currentUser.id && !n.read).length;
@@ -77,8 +78,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => {
-            setActiveTab('home');
-            setSelectedProfileUser(null);
+            void refreshHomeFeed();
           }}
           className={navBtn('home')}
         >

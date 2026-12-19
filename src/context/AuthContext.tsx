@@ -94,6 +94,9 @@ interface AuthContextType {
   messages: Message[];
   activeTab: string;
   setActiveTab: (tab: string) => void;
+  isRefreshingFeed: boolean;
+  feedRefreshNonce: number;
+  refreshHomeFeed: () => Promise<void>;
   canGoBack: boolean;
   goBack: () => void;
   darkMode: boolean;
@@ -245,6 +248,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [messages, setMessages] = useState<Message[]>(db.getMessages());
 
   const [activeTab, setActiveTabState] = useState<string>('home');
+  const [isRefreshingFeed, setIsRefreshingFeed] = useState(false);
+  const [feedRefreshNonce, setFeedRefreshNonce] = useState(0);
   const [tabHistory, setTabHistory] = useState<string[]>([]);
   const tabHistoryRef = useRef<string[]>([]);
 
@@ -519,17 +524,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     showToastForUnreadMessage(currentUser.id);
   }, [isAuthenticated, currentUser.id, showToastForUnreadMessage]);
 
-  // Listen for cross-tab localStorage, BroadcastChannel, focus, and server SSE sync in real time
-  useEffect(() => {
-    const fetchServerSync = () => {
-      void fetch('/api/sync/state')
+  const fetchServerSync = useCallback(async () => {
+    await Promise.all([
+      fetch('/api/sync/state?_=' + Date.now())
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (data) applyServerSyncPayload(data);
         })
-        .catch(() => {});
-
-      void fetch('/api/cloud/data?_=' + Date.now())
+        .catch(() => {}),
+      fetch('/api/cloud/data?_=' + Date.now())
         .then((res) => (res.ok ? res.json() : null))
         .then((cloudData) => {
           if (!cloudData) return;
@@ -555,6 +558,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               changed = true;
             }
           }
+          if (Array.isArray(cloudData.comments) && cloudData.comments.length > 0) {
+            const localComments = db.getComments();
+            if (JSON.stringify(localComments) !== JSON.stringify(cloudData.comments)) {
+              db.saveComments(cloudData.comments as never);
+              changed = true;
+            }
+          }
           if (Array.isArray(cloudData.liveStreams)) {
             const localLive = getLiveStreams();
             if (JSON.stringify(localLive) !== JSON.stringify(cloudData.liveStreams)) {
@@ -565,11 +575,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             refreshData(currentUserIdRef.current);
           }
         })
-        .catch(() => {});
-    };
+        .catch(() => {}),
+    ]);
+  }, [applyServerSyncPayload, refreshData]);
 
-    fetchServerSync();
-    const intervalId = setInterval(fetchServerSync, 600);
+  const refreshHomeFeed = useCallback(async () => {
+    setActiveTab('home');
+    setSelectedProfileUser(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const mainEl = document.querySelector('main');
+    if (mainEl) mainEl.scrollTo({ top: 0, behavior: 'smooth' });
+
+    setIsRefreshingFeed(true);
+    try {
+      await Promise.all([
+        fetchServerSync(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 420)),
+      ]);
+      refreshData(currentUserIdRef.current);
+      setFeedRefreshNonce((n) => n + 1);
+    } finally {
+      setIsRefreshingFeed(false);
+    }
+  }, [fetchServerSync, refreshData, setActiveTab]);
+
+  // Listen for cross-tab localStorage, BroadcastChannel, focus, and server SSE sync in real time
+  useEffect(() => {
+    void fetchServerSync();
+    const intervalId = setInterval(() => {
+      void fetchServerSync();
+    }, 600);
 
     let es: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
@@ -665,7 +700,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
         refreshData(currentUserIdRef.current);
-        fetchServerSync();
+        void fetchServerSync();
       }
     };
 
@@ -680,7 +715,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       es?.close();
       dbBc?.close();
     };
-  }, [applyServerSyncPayload, refreshData]);
+  }, [applyServerSyncPayload, fetchServerSync, refreshData]);
 
   const unreadMessagesCount = conversations
     .filter(c => c.participantIds.includes(currentUser.id))
@@ -1605,6 +1640,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       messages,
       activeTab,
       setActiveTab,
+      isRefreshingFeed,
+      feedRefreshNonce,
+      refreshHomeFeed,
       canGoBack,
       goBack,
       darkMode,

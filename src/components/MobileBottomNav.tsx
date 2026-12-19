@@ -3,7 +3,7 @@ import { Home, Users, PlusSquare, MessageCircle, Film } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => void }) {
-  const { activeTab, setActiveTab, setSelectedProfileUser, unreadMessagesCount, currentUser } = useAuth();
+  const { activeTab, setActiveTab, setSelectedProfileUser, refreshHomeFeed, unreadMessagesCount, currentUser } = useAuth();
 
   const items = [
     {
@@ -12,8 +12,7 @@ export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => 
       icon: Home,
       badge: 0,
       onClick: () => {
-        setActiveTab('home');
-        setSelectedProfileUser(null);
+        void refreshHomeFeed();
       },
     },
     {

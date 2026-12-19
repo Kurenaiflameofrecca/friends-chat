@@ -17,6 +17,7 @@ import {
   Sparkles,
   X,
   Check,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
@@ -55,6 +56,9 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
     setActiveTab,
     startConversation,
     setActiveConversationId,
+    isRefreshingFeed,
+    feedRefreshNonce,
+    refreshHomeFeed,
   } = useAuth();
 
   const [commentInputs, setCommentInputs] = useState<{ [postId: string]: string }>({});
@@ -83,6 +87,12 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);
   }, [refreshStories]);
+
+  useEffect(() => {
+    if (feedRefreshNonce > 0) {
+      refreshStories();
+    }
+  }, [feedRefreshNonce, refreshStories]);
 
   const userSettings = getUserSettings(currentUser.id);
   const blockedIds = userSettings.blockedUserIds;
@@ -155,6 +165,13 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
 
   return (
     <div className="max-w-2xl mx-auto py-4 px-2.5 sm:px-0 space-y-4">
+      {isRefreshingFeed && (
+        <div className="flex items-center justify-center gap-2 py-2 px-4 rounded-2xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/60 text-blue-700 dark:text-blue-300 text-xs font-bold shadow-2xs">
+          <RefreshCw size={14} className="animate-spin" />
+          <span>Refreshing News Feed...</span>
+        </div>
+      )}
+
       {/* Stories Bar */}
       <div className="flex gap-2.5 overflow-x-auto pb-1 no-scrollbar">
         {/* Create Story Card */}
@@ -377,6 +394,16 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
             {tab.label}
           </button>
         ))}
+        <button
+          type="button"
+          onClick={() => void refreshHomeFeed()}
+          disabled={isRefreshingFeed}
+          title="Refresh News Feed"
+          aria-label="Refresh News Feed"
+          className="px-2.5 py-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-blue-600 dark:hover:text-blue-400 transition-colors shrink-0 cursor-pointer disabled:opacity-60"
+        >
+          <RefreshCw size={14} className={isRefreshingFeed ? 'animate-spin text-blue-600' : ''} />
+        </button>
       </div>
 
       {/* Posts Stream */}

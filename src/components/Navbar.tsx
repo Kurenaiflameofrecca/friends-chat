@@ -27,6 +27,7 @@ export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
     currentUser, 
     activeTab, 
     setActiveTab,
+    refreshHomeFeed,
     canGoBack,
     goBack,
     darkMode, 
@@ -62,10 +63,9 @@ export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
         )}
         <div
           onClick={() => {
-            setActiveTab('home');
-            setSelectedProfileUser(null);
+            void refreshHomeFeed();
           }}
-          title="FRIENDS CHAT"
+          title="FRIENDS CHAT (Refresh Home)"
           aria-label="FRIENDS CHAT Home"
           className="flex items-center gap-2 cursor-pointer group shrink-0"
         >
@@ -98,15 +98,14 @@ export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
         <button
           type="button"
           onClick={() => {
-            setActiveTab('home');
-            setSelectedProfileUser(null);
+            void refreshHomeFeed();
           }}
           className={`relative px-6 h-full flex items-center justify-center border-b-2 transition-colors cursor-pointer ${
             activeTab === 'home'
               ? 'border-blue-600 text-blue-600 dark:text-blue-400'
               : 'border-transparent text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100/60 dark:hover:bg-slate-800/50 rounded-xl h-10 my-auto'
           }`}
-          title="Home"
+          title="Home (Refresh News Feed)"
         >
           <Home size={21} />
         </button>
