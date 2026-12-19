@@ -25,6 +25,7 @@ import { AuthModal } from './components/AuthModal';
 import { MessageToast } from './components/MessageToast';
 import { CallProvider } from './context/CallContext';
 import { CallModal } from './components/CallModal';
+import { OfflineIndicator } from './components/PWAInstallButton';
 
 function MainApp() {
   const { activeTab } = useAuth();
@@ -98,6 +99,7 @@ export default function App() {
     <AuthProvider>
       <CallProvider>
         <AppContent />
+        <OfflineIndicator />
       </CallProvider>
     </AuthProvider>
   );

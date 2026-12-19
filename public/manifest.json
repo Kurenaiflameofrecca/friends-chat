@@ -1,15 +1,33 @@
 {
+  "id": "/",
   "name": "FRIENDS CHAT",
   "short_name": "FriendsChat",
+  "description": "Connect with friends, share posts, chat live in real time, and explore communities on FRIENDS CHAT.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#ffffff",
   "theme_color": "#2563eb",
+  "categories": ["social", "communication"],
   "icons": [
     {
-      "src": "/icon-512.png",
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

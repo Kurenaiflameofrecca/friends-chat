@@ -20,6 +20,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
 import { FounderBadge } from './FounderBadge';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
   const { 
@@ -171,6 +172,8 @@ export function Navbar({ onOpenSearch }: { onOpenSearch: () => void }) {
 
       {/* Right: Actions, Notifications, Profile Dropdown */}
       <div className="flex items-center gap-2">
+        <PWAInstallButton />
+
         {/* Beta AI Quick Access */}
         <button
           type="button"
