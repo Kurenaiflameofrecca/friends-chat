@@ -1,0 +1,195 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  body {
+    font-family: 'DM Sans', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Plus Jakarta Sans', 'DM Sans', system-ui, sans-serif;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes reaction-tray-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.86);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes reaction-emoji-in {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.4);
+  }
+  75% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes reaction-pop-burst {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.38) rotate(-8deg);
+  }
+  70% {
+    transform: scale(0.92) rotate(4deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes reaction-heartbeat {
+  0%, 100% { transform: scale(1); }
+  25% { transform: scale(1.18); }
+  45% { transform: scale(0.98); }
+  65% { transform: scale(1.15); }
+}
+
+@keyframes reaction-laugh {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(-10deg) scale(1.06); }
+  50% { transform: rotate(10deg) scale(1.08); }
+  75% { transform: rotate(-6deg) scale(1.04); }
+}
+
+@keyframes reaction-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-2.5px) rotate(-4deg); }
+  40% { transform: translateX(2.5px) rotate(4deg); }
+  60% { transform: translateX(-2px) rotate(-3deg); }
+  80% { transform: translateX(2px) rotate(3deg); }
+}
+
+@keyframes reaction-wow {
+  0%, 100% { transform: scale(1) translateY(0); }
+  50% { transform: scale(1.14) translateY(-2px); }
+}
+
+@keyframes reaction-sad {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(2px) rotate(-6deg); }
+}
+
+@keyframes reaction-like-tilt {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  40% { transform: rotate(-14deg) scale(1.12); }
+  75% { transform: rotate(4deg) scale(1.04); }
+}
+
+@keyframes modal-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.94) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-reaction-tray {
+  animation: reaction-tray-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-reaction-item {
+  animation: reaction-emoji-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-reaction-burst {
+  animation: reaction-pop-burst 380ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-reaction-like {
+  animation: reaction-like-tilt 750ms ease-in-out infinite;
+}
+
+.animate-reaction-love {
+  animation: reaction-heartbeat 820ms ease-in-out infinite;
+}
+
+.animate-reaction-haha {
+  animation: reaction-laugh 620ms ease-in-out infinite;
+}
+
+.animate-reaction-wow {
+  animation: reaction-wow 780ms ease-in-out infinite;
+}
+
+.animate-reaction-sad {
+  animation: reaction-sad 1100ms ease-in-out infinite;
+}
+
+.animate-reaction-angry {
+  animation: reaction-shake 520ms ease-in-out infinite;
+}
+
+.animate-modal-pop {
+  animation: modal-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+.high-contrast {
+  filter: contrast(1.12);
+}
+
+@keyframes live-float-up {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.6) translateX(0);
+  }
+  15% {
+    opacity: 1;
+    transform: translateY(-30px) scale(1.1) translateX(-8px);
+  }
+  50% {
+    opacity: 0.95;
+    transform: translateY(-130px) scale(1) translateX(10px);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-250px) scale(0.75) translateX(-6px);
+  }
+}
+
+.animate-live-float {
+  animation: live-float-up 2.2s ease-out forwards;
+}

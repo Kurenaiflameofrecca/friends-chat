@@ -1,0 +1,104 @@
+import React, { useState, useEffect } from 'react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { Navbar } from './components/Navbar';
+import { Sidebar } from './components/Sidebar';
+import { RightSidebar } from './components/RightSidebar';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { HomeFeed } from './pages/HomeFeed';
+import { FriendsPage } from './pages/FriendsPage';
+import { MessengerPage } from './pages/MessengerPage';
+import { NotificationsPage } from './pages/NotificationsPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { SettingsPage } from './pages/SettingsPage';
+import { GroupsPage } from './pages/GroupsPage';
+import { PagesPage } from './pages/PagesPage';
+import { AdminDashboard } from './pages/AdminDashboard';
+import { ReelsPage } from './pages/ReelsPage';
+import { MarketplacePage } from './pages/MarketplacePage';
+import { EventsPage } from './pages/EventsPage';
+import { SavedPostsPage } from './pages/SavedPostsPage';
+import { LiveVideoPage } from './pages/LiveVideoPage';
+import { BetaAIPage } from './pages/BetaAIPage';
+import { CreatePostModal } from './components/CreatePostModal';
+import { SearchModal } from './components/SearchModal';
+import { AuthModal } from './components/AuthModal';
+import { MessageToast } from './components/MessageToast';
+import { CallProvider } from './context/CallContext';
+import { CallModal } from './components/CallModal';
+
+function MainApp() {
+  const { activeTab } = useAuth();
+  const [isCreatePostOpen, setIsCreatePostOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
+      <Navbar onOpenSearch={() => setIsSearchOpen(true)} />
+
+      <div className="flex justify-between max-w-[1600px] mx-auto">
+        <Sidebar />
+
+        <main
+          className={`flex-1 min-h-[calc(100vh-3.5rem)] overflow-y-auto ${
+            activeTab === 'beta-ai' ? 'pb-14 md:pb-0' : 'pb-16 md:pb-6'
+          }`}
+        >
+          {activeTab === 'home' && <HomeFeed onOpenCreatePost={() => setIsCreatePostOpen(true)} />}
+          {activeTab === 'friends' && <FriendsPage />}
+          {activeTab === 'messenger' && <MessengerPage />}
+          {activeTab === 'notifications' && <NotificationsPage />}
+          {activeTab === 'profile' && <ProfilePage />}
+          {activeTab === 'settings' && <SettingsPage />}
+          {activeTab === 'groups' && <GroupsPage />}
+          {activeTab === 'pages' && <PagesPage />}
+          {activeTab === 'admin' && <AdminDashboard />}
+          {activeTab === 'reels' && <ReelsPage />}
+          {activeTab === 'marketplace' && <MarketplacePage />}
+          {activeTab === 'events' && <EventsPage />}
+          {activeTab === 'saved' && <SavedPostsPage />}
+          {activeTab === 'live' && <LiveVideoPage />}
+          {activeTab === 'beta-ai' && <BetaAIPage />}
+        </main>
+
+        {activeTab !== 'beta-ai' && <RightSidebar />}
+      </div>
+
+      <MobileBottomNav onOpenCreatePost={() => setIsCreatePostOpen(true)} />
+      <CreatePostModal isOpen={isCreatePostOpen} onClose={() => setIsCreatePostOpen(false)} />
+      <SearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
+      <MessageToast />
+      <CallModal />
+    </div>
+  );
+}
+
+function AppContent() {
+  const { isAuthenticated } = useAuth();
+
+  if (!isAuthenticated) {
+    return <AuthModal />;
+  }
+
+  return <MainApp />;
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <CallProvider>
+        <AppContent />
+      </CallProvider>
+    </AuthProvider>
+  );
+}

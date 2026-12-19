@@ -1,0 +1,6 @@
+{
+  "name": "Friends Chat",
+  "description": "A modern full-stack Facebook-like social networking platform with news feed, messenger, friends system, notifications, and dark mode.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

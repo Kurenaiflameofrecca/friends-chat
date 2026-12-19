@@ -1,0 +1,84 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper function for authentication check
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Helper function for user ownership verification
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Users collection: users can read all profiles for social networking, but only write their own document
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOwner(userId);
+    }
+
+    // Posts collection: authenticated users can read public/friends posts, and write only as themselves
+    match /posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || request.auth.token.admin == true);
+    }
+
+    // Comments collection
+    match /comments/{commentId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
+    }
+
+    // Messages collection
+    match /messages/{messageId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Conversations collection
+    match /conversations/{conversationId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Notifications collection
+    match /notifications/{notificationId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Stories collection
+    match /stories/{storyId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Groups collection
+    match /groups/{groupId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Pages collection
+    match /pages/{pageId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Reels collection
+    match /reels/{reelId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Marketplace items
+    match /marketplace/{itemId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Events collection
+    match /events/{eventId} {
+      allow read, write: if isAuthenticated();
+    }
+
+    // Reports collection
+    match /reports/{reportId} {
+      allow read, write: if isAuthenticated();
+    }
+  }
+}

@@ -1,0 +1,508 @@
+import 'dotenv/config';
+import express from 'express';
+import type { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+
+const geminiAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+const BETA_AI_MODEL = 'gemini-helium';
+
+const BETA_AI_BASE_SYSTEM = `You are Beta AI, the built-in intelligent assistant inside FRIENDS CHAT.
+Your mission is to help users complete ANY request thoroughly, accurately, and completely — whether it is writing full runnable code, solving assignments/homework, writing essays, math step-by-step solutions, translations, summaries, brainstorming, debugging, or everyday questions.
+
+Core rules:
+1. Always provide COMPLETE, ready-to-use answers. Never leave placeholders like "// TODO", "...rest of code", or skipped steps unless the user specifically asks for an outline.
+2. When writing code: provide the full working code inside properly tagged markdown code fences (e.g., \`\`\`tsx, \`\`\`html, \`\`\`python), include brief clear instructions on how to run or use it, and double-check syntax and edge cases.
+3. When helping with assignments, essays, or schoolwork: give a well-organized, complete, easy-to-understand answer with clear headings, step-by-step derivations for math/science, and clean formatting so the user can study and submit confidently.
+4. Match the user's language naturally (English, Filipino/Tagalog, or Taglish).
+5. Use clean markdown (headings, bold labels, bullet/numbered lists, tables when comparing items, fenced code blocks).`;
+
+const BETA_AI_MODE_INSTRUCTIONS: Record<string, string> = {
+  general: 'Adapt seamlessly to any question or task — always deliver a thorough, complete, practical answer.',
+  code: 'Focus as a senior software engineer. Output clean, complete, production-ready code with zero missing parts, handle edge cases, explain key decisions concisely, and note how to run it.',
+  assignment: 'Focus as an expert academic assistant. Produce complete, well-structured, submission-ready answers, essays, reports, or full step-by-step problem solutions with final answers clearly marked.',
+  explain: 'Focus as a patient, crystal-clear tutor. Break complex ideas down step by step using simple examples, analogies, and a short recap so the user truly understands.',
+};
+
+interface BetaAIAttachment {
+  mimeType: string;
+  data: string; // base64 without data URL prefix
+  name?: string;
+}
+
+interface BetaAIChatMessage {
+  role: 'user' | 'assistant';
+  text: string;
+  attachments?: BetaAIAttachment[];
+}
+
+function buildBetaAIErrorMessage(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err || 'Unexpected server error.');
+  const lower = raw.toLowerCase();
+  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403') || lower.includes('api key')) {
+    return {
+      status: 403,
+      message: 'The API key is missing or invalid. Please check or select a valid key in Settings > Secrets.',
+    };
+  }
+  if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
+    return {
+      status: 429,
+      message: 'Rate limit or quota reached. Please wait a moment and try again, or check your key in Settings > Secrets.',
+    };
+  }
+  if (lower.includes('not_found') || lower.includes('404')) {
+    return {
+      status: 404,
+      message: 'The AI model could not be found right now. Please try again later.',
+    };
+  }
+  return {
+    status: 500,
+    message: raw || 'Beta AI encountered an error while generating a response.',
+  };
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT) || 3000;
+const FOUNDER_EMAIL = 'dareencutie22@gmail.com';
+const DATA_DIR = path.join(__dirname, '.data');
+const STATE_FILE = path.join(DATA_DIR, 'sync-state.json');
+
+interface SyncUser {
+  id: string;
+  name: string;
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  username: string;
+  email: string;
+  phone?: string;
+  avatar: string;
+  coverPhoto: string;
+  bio: string;
+  location: string;
+  work?: string;
+  education?: string;
+  relationship?: string;
+  birthday?: string;
+  gender?: string;
+  friends: string[];
+  followers?: string[];
+  following?: string[];
+  friendRequests: string[];
+  sentRequests: string[];
+  savedPosts: string[];
+  isOnline: boolean;
+  isFounder?: boolean;
+  isAdmin?: boolean;
+  isBanned?: boolean;
+  lastSeen?: string;
+  statusNote?: string;
+  statusNoteUpdatedAt?: string;
+  createdAt: string;
+}
+
+interface SyncState {
+  initialized: boolean;
+  version: number;
+  updatedAt: number;
+  users: SyncUser[];
+  deletedUserIds: string[];
+}
+
+function loadSyncState(): SyncState {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      const raw = fs.readFileSync(STATE_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<SyncState>;
+      return {
+        initialized: Boolean(parsed.initialized),
+        version: Number(parsed.version || 1),
+        updatedAt: Number(parsed.updatedAt || Date.now()),
+        users: Array.isArray(parsed.users) ? parsed.users : [],
+        deletedUserIds: Array.isArray(parsed.deletedUserIds) ? parsed.deletedUserIds : [],
+      };
+    }
+  } catch (err) {
+    console.error('Failed to read sync state:', err);
+  }
+  return {
+    initialized: false,
+    version: 0,
+    updatedAt: Date.now(),
+    users: [],
+    deletedUserIds: [],
+  };
+}
+
+let syncState: SyncState = loadSyncState();
+const sseClients = new Set<Response>();
+
+function saveSyncState() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(STATE_FILE, JSON.stringify(syncState), 'utf-8');
+  } catch (err) {
+    console.error('Failed to write sync state:', err);
+  }
+}
+
+function stripDeletedFromUsers(users: SyncUser[], deletedSet: Set<string>): SyncUser[] {
+  return users
+    .filter((u) => u && u.id && !deletedSet.has(u.id))
+    .map((u) => ({
+      ...u,
+      friends: (u.friends || []).filter((id) => !deletedSet.has(id)),
+      followers: (u.followers || []).filter((id) => !deletedSet.has(id)),
+      following: (u.following || []).filter((id) => !deletedSet.has(id)),
+      friendRequests: (u.friendRequests || []).filter((id) => !deletedSet.has(id)),
+      sentRequests: (u.sentRequests || []).filter((id) => !deletedSet.has(id)),
+    }));
+}
+
+function broadcastSync() {
+  const payload = `event: sync\ndata: ${JSON.stringify({
+    initialized: syncState.initialized,
+    version: syncState.version,
+    updatedAt: syncState.updatedAt,
+    users: syncState.users,
+    deletedUserIds: syncState.deletedUserIds,
+  })}\n\n`;
+
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '25mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, version: syncState.version });
+  });
+
+  app.post('/api/beta-ai/chat', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: 'Beta AI is not configured yet. Please check your key in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      messages?: BetaAIChatMessage[];
+      mode?: string;
+    };
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const mode = typeof body.mode === 'string' && BETA_AI_MODE_INSTRUCTIONS[body.mode] ? body.mode : 'general';
+
+    if (messages.length === 0) {
+      res.status(400).json({ error: 'Please send a message to Beta AI.' });
+      return;
+    }
+
+    // Build stateless multi-turn input steps for ai.interactions.create
+    const inputSteps: Array<Record<string, unknown>> = [];
+    for (const msg of messages.slice(-24)) {
+      if (!msg) continue;
+      if (msg.role === 'assistant') {
+        const text = typeof msg.text === 'string' ? msg.text : '';
+        if (text.trim()) {
+          inputSteps.push({
+            type: 'model_output',
+            content: [{ type: 'text', text }],
+          });
+        }
+      } else {
+        const content: Array<Record<string, unknown>> = [];
+        if (Array.isArray(msg.attachments)) {
+          for (const att of msg.attachments) {
+            if (!att || !att.data || !att.mimeType) continue;
+            if (att.mimeType.startsWith('image/')) {
+              content.push({
+                type: 'image',
+                mime_type: att.mimeType,
+                data: att.data,
+              });
+            } else if (att.mimeType === 'application/pdf') {
+              content.push({
+                type: 'document',
+                mime_type: att.mimeType,
+                data: att.data,
+              });
+            }
+          }
+        }
+        const text = typeof msg.text === 'string' ? msg.text : '';
+        if (text.trim() || content.length === 0) {
+          content.push({ type: 'text', text: text || 'Please analyze the attached file completely.' });
+        }
+        inputSteps.push({
+          type: 'user_input',
+          content,
+        });
+      }
+    }
+
+    if (inputSteps.length === 0) {
+      res.status(400).json({ error: 'Message cannot be empty.' });
+      return;
+    }
+
+    const systemInstruction = `${BETA_AI_BASE_SYSTEM}\n\nActive mode: ${BETA_AI_MODE_INSTRUCTIONS[mode]}`;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: Record<string, unknown>) => {
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        // Client disconnected mid-stream
+      }
+    };
+
+    try {
+      const stream = await geminiAi.interactions.create({
+        model: BETA_AI_MODEL,
+        input: inputSteps as never,
+        system_instruction: systemInstruction,
+        stream: true,
+        store: false,
+      });
+
+      for await (const event of stream) {
+        if (res.writableEnded || res.destroyed) break;
+        if (
+          event.event_type === 'step.delta' &&
+          event.delta &&
+          event.delta.type === 'text' &&
+          event.delta.text
+        ) {
+          sendEvent('delta', { text: event.delta.text });
+        }
+      }
+
+      sendEvent('done', { ok: true });
+      res.end();
+    } catch (err) {
+      const mapped = buildBetaAIErrorMessage(err);
+      console.error('Beta AI error:', err);
+      sendEvent('error', { error: mapped.message, status: mapped.status });
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  app.get('/api/sync/state', (_req: Request, res: Response) => {
+    res.json({
+      initialized: syncState.initialized,
+      version: syncState.version,
+      updatedAt: syncState.updatedAt,
+      users: syncState.users,
+      deletedUserIds: syncState.deletedUserIds,
+    });
+  });
+
+  app.get('/api/sync/stream', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    sseClients.add(res);
+    res.write(
+      `event: sync\ndata: ${JSON.stringify({
+        initialized: syncState.initialized,
+        version: syncState.version,
+        updatedAt: syncState.updatedAt,
+        users: syncState.users,
+        deletedUserIds: syncState.deletedUserIds,
+      })}\n\n`
+    );
+
+    const keepAlive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        sseClients.delete(res);
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      sseClients.delete(res);
+    });
+  });
+
+  app.post('/api/sync/merge', (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      users?: SyncUser[];
+      deletedUserIds?: string[];
+    };
+
+    const incomingDeleted = Array.isArray(body.deletedUserIds) ? body.deletedUserIds : [];
+    const deletedSet = new Set<string>([...syncState.deletedUserIds, ...incomingDeleted]);
+
+    const incomingUsers = Array.isArray(body.users) ? body.users : [];
+    let changed = incomingDeleted.some((id) => !syncState.deletedUserIds.includes(id));
+
+    if (!syncState.initialized) {
+      syncState.initialized = true;
+      syncState.users = stripDeletedFromUsers(incomingUsers, deletedSet);
+      changed = true;
+    } else {
+      const existingById = new Map<string, SyncUser>();
+      for (const u of syncState.users) {
+        if (!deletedSet.has(u.id)) {
+          existingById.set(u.id, u);
+        }
+      }
+
+      for (const incoming of incomingUsers) {
+        if (!incoming || !incoming.id || deletedSet.has(incoming.id)) continue;
+        if (!existingById.has(incoming.id)) {
+          existingById.set(incoming.id, incoming);
+          changed = true;
+        }
+      }
+
+      syncState.users = stripDeletedFromUsers(Array.from(existingById.values()), deletedSet);
+    }
+
+    syncState.deletedUserIds = Array.from(deletedSet);
+    if (changed) {
+      syncState.version += 1;
+      syncState.updatedAt = Date.now();
+      saveSyncState();
+      broadcastSync();
+    }
+
+    res.json({
+      initialized: syncState.initialized,
+      version: syncState.version,
+      updatedAt: syncState.updatedAt,
+      users: syncState.users,
+      deletedUserIds: syncState.deletedUserIds,
+    });
+  });
+
+  app.post('/api/sync/upsert-user', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { user?: SyncUser };
+    const user = body.user;
+    if (!user || !user.id) {
+      res.status(400).json({ ok: false, error: 'Missing user payload' });
+      return;
+    }
+
+    const deletedSet = new Set(syncState.deletedUserIds);
+    if (deletedSet.has(user.id)) {
+      res.status(410).json({ ok: false, error: 'Account was deleted by Founder' });
+      return;
+    }
+
+    syncState.initialized = true;
+    const idx = syncState.users.findIndex((u) => u.id === user.id);
+    if (idx !== -1) {
+      syncState.users[idx] = user;
+    } else {
+      syncState.users.push(user);
+    }
+    syncState.users = stripDeletedFromUsers(syncState.users, deletedSet);
+    syncState.version += 1;
+    syncState.updatedAt = Date.now();
+    saveSyncState();
+    broadcastSync();
+
+    res.json({
+      ok: true,
+      version: syncState.version,
+      users: syncState.users,
+      deletedUserIds: syncState.deletedUserIds,
+    });
+  });
+
+  app.post('/api/sync/delete-user', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { userId?: string; actorId?: string; actorEmail?: string };
+    const targetId = body.userId;
+    if (!targetId) {
+      res.status(400).json({ ok: false, error: 'Missing userId' });
+      return;
+    }
+
+    const actor = syncState.users.find((u) => u.id === body.actorId);
+    const isAuthorizedFounder = Boolean(
+      actor?.isFounder ||
+        (actor?.email && actor.email.toLowerCase() === FOUNDER_EMAIL) ||
+        (body.actorEmail && body.actorEmail.toLowerCase() === FOUNDER_EMAIL)
+    );
+
+    if (syncState.initialized && syncState.users.length > 0 && !isAuthorizedFounder) {
+      res.status(403).json({ ok: false, error: 'Only the Founder can delete user accounts.' });
+      return;
+    }
+
+    const target = syncState.users.find((u) => u.id === targetId);
+    if (target?.isFounder) {
+      res.status(400).json({ ok: false, error: 'Cannot delete the Founder account.' });
+      return;
+    }
+
+    syncState.initialized = true;
+    const deletedSet = new Set([...syncState.deletedUserIds, targetId]);
+    syncState.deletedUserIds = Array.from(deletedSet);
+    syncState.users = stripDeletedFromUsers(syncState.users, deletedSet);
+    syncState.version += 1;
+    syncState.updatedAt = Date.now();
+    saveSyncState();
+    broadcastSync();
+
+    res.json({
+      ok: true,
+      version: syncState.version,
+      users: syncState.users,
+      deletedUserIds: syncState.deletedUserIds,
+    });
+  });
+
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`FRIENDS CHAT server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+void startServer();

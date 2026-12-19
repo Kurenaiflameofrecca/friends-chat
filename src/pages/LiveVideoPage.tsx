@@ -1,0 +1,1305 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Video,
+  VideoOff,
+  Mic,
+  MicOff,
+  Radio,
+  Monitor,
+  FlipHorizontal,
+  Settings,
+  Send,
+  Users,
+  Square,
+  Globe,
+  Lock,
+  Sparkles,
+  Clock,
+  Play,
+  ArrowLeft,
+  AlertCircle,
+  ExternalLink,
+  Copy,
+  RefreshCw,
+  Eye,
+  Download,
+  Trash2,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { ReactionType } from '../types';
+import { ReactionIcon } from '../components/ReactionIcons';
+import { Avatar } from '../components/Avatar';
+import { LiveCameraFilter, getUserSettings } from '../utils/settingsStore';
+import { saveMediaBlob, getMediaObjectUrl } from '../utils/mediaStore';
+import {
+  LiveReactionEvent,
+  LiveStreamSession,
+  addLiveComment,
+  addLiveReaction,
+  createLiveStream,
+  deleteLiveStream,
+  endLiveStream,
+  formatLiveDuration,
+  formatViewsCount,
+  getFilterCss,
+  getLiveStreams,
+  incrementLiveViews,
+} from '../utils/liveStore';
+
+const FILTERS: { id: LiveCameraFilter; label: string }[] = [
+  { id: 'none', label: 'Normal' },
+  { id: 'warm', label: 'Warm' },
+  { id: 'vivid', label: 'Vivid' },
+  { id: 'bw', label: 'B&W' },
+  { id: 'vintage', label: 'Vintage' },
+];
+
+const QUICK_REACTIONS: ReactionType[] = ['love', 'like', 'haha', 'wow', 'sad', 'angry'];
+
+interface FloatingBurst {
+  key: string;
+  type: ReactionType;
+  leftPct: number;
+}
+
+export function LiveVideoPage() {
+  const { currentUser, createPost, setActiveTab } = useAuth();
+  const prefs = getUserSettings(currentUser.id);
+
+  // Saved streams state (synced across tabs)
+  const [streams, setStreams] = useState<LiveStreamSession[]>(() => getLiveStreams());
+  const [viewingStreamId, setViewingStreamId] = useState<string | null>(null);
+
+  // Broadcast studio state
+  const [title, setTitle] = useState(`${currentUser.name.split(' ')[0]}'s Live Stream`);
+  const [description, setDescription] = useState('');
+  const [audience, setAudience] = useState<'public' | 'friends' | 'only_me'>(prefs.liveDefaultAudience);
+  const [filter, setFilter] = useState<LiveCameraFilter>(prefs.liveDefaultFilter);
+  const [mirror, setMirror] = useState<boolean>(prefs.liveMirrorCamera);
+  const [autoSavePost, setAutoSavePost] = useState<boolean>(prefs.liveAutoSavePost);
+  const [sourceType, setSourceType] = useState<'camera' | 'screen' | 'audio'>('camera');
+  const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [micEnabled, setMicEnabled] = useState(!prefs.liveStartMuted);
+  const [mediaError, setMicOrCamError] = useState('');
+  const [isScreenBlockedByPolicy, setIsScreenBlockedByPolicy] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  // Live status
+  const [activeHostStreamId, setActiveHostStreamId] = useState<string | null>(null);
+  const [liveSeconds, setLiveSeconds] = useState(0);
+  const [chatInput, setChatInput] = useState('');
+  const [floatingBursts, setFloatingBursts] = useState<FloatingBurst[]>([]);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isSavingReplay, setIsSavingReplay] = useState(false);
+  const [replayObjectUrl, setReplayObjectUrl] = useState('');
+  const [replayLoading, setReplayLoading] = useState(false);
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordedMimeRef = useRef<string>('video/webm');
+  const timerRef = useRef<number | null>(null);
+  const liveStartRef = useRef<number>(0);
+  const seenReactionIdsRef = useRef<Set<string>>(new Set());
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  const stopMediaTracks = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  const attachStreamToVideo = useCallback((mediaStream: MediaStream) => {
+    streamRef.current = mediaStream;
+    if (videoRef.current) {
+      videoRef.current.srcObject = mediaStream;
+      void videoRef.current.play().catch(() => {});
+    }
+  }, []);
+
+  const [isRetryingCamera, setIsRetryingCamera] = useState(false);
+
+  const startCameraPreview = useCallback(async () => {
+    setMicOrCamError('');
+    setIsScreenBlockedByPolicy(false);
+    setIsRetryingCamera(true);
+
+    if (!window.isSecureContext) {
+      setSourceType('audio');
+      setCameraEnabled(false);
+      setMicOrCamError('Camera/Mic access requires HTTPS (secure connection).');
+      setIsRetryingCamera(false);
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setSourceType('audio');
+      setCameraEnabled(false);
+      setMicOrCamError('Camera is not supported in this browser. Try opening in Chrome, Edge, or Safari.');
+      setIsRetryingCamera(false);
+      return;
+    }
+
+    const constraintsMap = {
+      '480p': { width: { ideal: 854 }, height: { ideal: 480 } },
+      '720p': { width: { ideal: 1280 }, height: { ideal: 720 } },
+      '1080p': { width: { ideal: 1920 }, height: { ideal: 1080 } },
+    };
+    const videoConstraint = constraintsMap[prefs.liveVideoQuality] || constraintsMap['720p'];
+
+    const attempts: { constraints: MediaStreamConstraints; label: 'both' | 'video-only' | 'audio-only' }[] = [
+      { constraints: { video: videoConstraint, audio: true }, label: 'both' },
+      { constraints: { video: { facingMode: 'user' }, audio: true }, label: 'both' },
+      { constraints: { video: true, audio: false }, label: 'video-only' },
+      { constraints: { video: false, audio: true }, label: 'audio-only' },
+    ];
+
+    let acquired: MediaStream | null = null;
+    let mode: 'both' | 'video-only' | 'audio-only' = 'both';
+    let lastError: unknown = null;
+
+    for (const attempt of attempts) {
+      try {
+        acquired = await navigator.mediaDevices.getUserMedia(attempt.constraints);
+        mode = attempt.label;
+        break;
+      } catch (err) {
+        lastError = err;
+        const domErr = err as DOMException;
+        const msg = (domErr?.message || '').toLowerCase();
+        // If browser/iframe policy blocks camera & mic globally, no need to spam retries
+        if (
+          msg.includes('permissions policy') ||
+          msg.includes('disallowed') ||
+          domErr?.name === 'SecurityError'
+        ) {
+          break;
+        }
+      }
+    }
+
+    if (acquired) {
+      stopMediaTracks();
+      acquired.getVideoTracks().forEach((t) => (t.enabled = true));
+      acquired.getAudioTracks().forEach((t) => (t.enabled = micEnabled));
+
+      if (mode === 'audio-only') {
+        setSourceType('audio');
+        setCameraEnabled(false);
+        setMicOrCamError('Microphone is active, but no camera was available. Click Retry Camera to try turning on your video.');
+      } else {
+        setSourceType('camera');
+        setCameraEnabled(true);
+        if (mode === 'video-only') {
+          setMicOrCamError('Camera preview is ON (video only). Microphone was unavailable or denied.');
+        }
+      }
+
+      attachStreamToVideo(acquired);
+      setIsRetryingCamera(false);
+      return;
+    }
+
+    // All attempts failed
+    const err = lastError as DOMException | null;
+    const name = err?.name || '';
+    const msg = (err?.message || '').toLowerCase();
+    const blockedByPolicy =
+      msg.includes('permissions policy') ||
+      msg.includes('disallowed') ||
+      name === 'SecurityError';
+
+    setSourceType('audio');
+    setCameraEnabled(false);
+
+    if (blockedByPolicy) {
+      setIsScreenBlockedByPolicy(true);
+      setMicOrCamError(
+        'Camera/Mic access is blocked inside this embedded preview window. Click Open in New Tab so you can see yourself live and use your camera & mic.'
+      );
+    } else if (name === 'NotAllowedError') {
+      setIsScreenBlockedByPolicy(true);
+      setMicOrCamError(
+        'Camera/Mic permission was denied. Allow Camera & Microphone in your browser address bar, then click Retry Camera — or open in a new tab.'
+      );
+    } else if (name === 'NotFoundError') {
+      setMicOrCamError('No camera or microphone was detected on this device. Connect a webcam or use Share Screen.');
+    } else if (name === 'NotReadableError') {
+      setMicOrCamError('Your camera is currently used by another app (like Zoom/Meet/OBS). Close it and click Retry Camera.');
+    } else {
+      setMicOrCamError(
+        'Camera/Mic access unavailable or denied. Click Retry Camera to request permission again, or open the app in a new tab.'
+      );
+    }
+    setIsRetryingCamera(false);
+  }, [attachStreamToVideo, stopMediaTracks, prefs.liveVideoQuality, micEnabled]);
+
+  const handleToggleCamera = () => {
+    const hasLiveVideoTrack = Boolean(
+      streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
+    );
+    if (sourceType === 'audio' || !hasLiveVideoTrack) {
+      void startCameraPreview();
+      return;
+    }
+    setCameraEnabled((v) => !v);
+  };
+
+  const startScreenShare = async () => {
+    setMicOrCamError('');
+    setIsScreenBlockedByPolicy(false);
+
+    if (!window.isSecureContext) {
+      setMicOrCamError('Screen sharing requires HTTPS (secure connection).');
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setMicOrCamError(
+        'Screen sharing is not supported in this browser or device (some mobile browsers do not allow it). You can use Camera or Studio Audio mode instead.'
+      );
+      return;
+    }
+
+    let screen: MediaStream | null = null;
+    try {
+      try {
+        screen = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+        });
+      } catch (firstErr) {
+        const err = firstErr as DOMException;
+        const msg = (err?.message || '').toLowerCase();
+        // If browser/device rejected audio option, retry video-only
+        if (err?.name === 'TypeError' || err?.name === 'NotSupportedError' || msg.includes('audio')) {
+          screen = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: false,
+          });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      // Only stop the old camera/audio stream AFTER screen share succeeds
+      stopMediaTracks();
+      setSourceType('screen');
+      setCameraEnabled(true);
+      attachStreamToVideo(screen);
+
+      screen.getVideoTracks()[0]?.addEventListener('ended', () => {
+        setSourceType('audio');
+        setCameraEnabled(false);
+      });
+    } catch (error) {
+      const err = error as DOMException;
+      const name = err?.name || '';
+      const msg = (err?.message || '').toLowerCase();
+
+      const blockedByIframePolicy =
+        msg.includes('permissions policy') ||
+        msg.includes('display-capture') ||
+        msg.includes('disallowed') ||
+        name === 'SecurityError';
+
+      if (blockedByIframePolicy) {
+        setIsScreenBlockedByPolicy(true);
+        setMicOrCamError(
+          'Screen sharing is blocked inside this embedded preview window by browser security settings. Open this app in its own browser tab to share your screen.'
+        );
+      } else if (name === 'NotAllowedError') {
+        setMicOrCamError(
+          'Screen share was cancelled or blocked by browser permissions. Your current preview is unchanged — click Share Screen again to pick a tab, window, or screen.'
+        );
+      } else if (name === 'NotFoundError') {
+        setMicOrCamError('No shareable screen or window was found on this device.');
+      } else if (name === 'NotReadableError') {
+        setMicOrCamError('Could not capture your screen right now. Another app may be blocking screen recording.');
+      } else if (name === 'AbortError') {
+        setMicOrCamError('Screen sharing was stopped before it could start. Please try again.');
+      } else {
+        setMicOrCamError(
+          err?.message
+            ? `Could not start screen share: ${err.message}`
+            : 'Could not start screen share in this browser. Try opening the app in a separate tab.'
+        );
+      }
+    }
+  };
+
+  const handleCopyAppLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopiedUrl(true);
+      window.setTimeout(() => setCopiedUrl(false), 2000);
+    } catch {
+      setCopiedUrl(false);
+    }
+  };
+
+  // Start preview when entering studio (not watching someone else)
+  useEffect(() => {
+    if (!viewingStreamId) {
+      void startCameraPreview();
+    }
+    return () => {
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopMediaTracks();
+    };
+    // Run only when mounting / leaving viewer mode
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewingStreamId]);
+
+  // Keep mic/cam track enabled states synced
+  useEffect(() => {
+    if (streamRef.current) {
+      streamRef.current.getAudioTracks().forEach((t) => (t.enabled = micEnabled));
+    }
+  }, [micEnabled]);
+
+  useEffect(() => {
+    if (streamRef.current && sourceType === 'camera') {
+      streamRef.current.getVideoTracks().forEach((t) => (t.enabled = cameraEnabled));
+    }
+  }, [cameraEnabled, sourceType]);
+
+  const spawnFloatingBurst = useCallback((type: ReactionType, id?: string) => {
+    const burst: FloatingBurst = {
+      key: id || `${Date.now()}_${Math.random()}`,
+      type,
+      leftPct: 14 + Math.random() * 72,
+    };
+    setFloatingBursts((prev) => [...prev.slice(-18), burst]);
+    window.setTimeout(() => {
+      setFloatingBursts((prev) => prev.filter((b) => b.key !== burst.key));
+    }, 2300);
+  }, []);
+
+  // Sync live streams & reactions across tabs
+  useEffect(() => {
+    const refresh = () => {
+      const latest = getLiveStreams();
+      setStreams(latest);
+      const focusedId = activeHostStreamId || viewingStreamId;
+      if (focusedId) {
+        const current = latest.find((s) => s.id === focusedId);
+        if (current) {
+          current.recentReactions.forEach((r) => {
+            if (!seenReactionIdsRef.current.has(r.id)) {
+              seenReactionIdsRef.current.add(r.id);
+              if (Date.now() - r.createdAt < 4000) {
+                spawnFloatingBurst(r.type, r.id);
+              }
+            }
+          });
+        }
+      }
+    };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'fc_live_streams') refresh();
+    };
+
+    window.addEventListener('fc:live-changed', refresh);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('fc:live-changed', refresh);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [activeHostStreamId, viewingStreamId, spawnFloatingBurst]);
+
+  // Auto-scroll live chat
+  const focusedStreamId = activeHostStreamId || viewingStreamId;
+  const focusedStream = streams.find((s) => s.id === focusedStreamId) || null;
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [focusedStream?.comments.length]);
+
+  // Resolve IndexedDB replay video/audio URL when watching an ended live stream
+  useEffect(() => {
+    let cancelled = false;
+    if (!viewingStreamId || !focusedStream || focusedStream.status !== 'ended' || !focusedStream.recordingUrl) {
+      setReplayObjectUrl('');
+      setReplayLoading(false);
+      return;
+    }
+
+    setReplayLoading(true);
+    getMediaObjectUrl(focusedStream.recordingUrl)
+      .then((resolved) => {
+        if (!cancelled) setReplayObjectUrl(resolved);
+      })
+      .catch(() => {
+        if (!cancelled) setReplayObjectUrl('');
+      })
+      .finally(() => {
+        if (!cancelled) setReplayLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [viewingStreamId, focusedStream?.status, focusedStream?.recordingUrl]);
+
+  const handleOpenStream = (streamId: string) => {
+    setActiveHostStreamId(null);
+    incrementLiveViews(streamId);
+    setViewingStreamId(streamId);
+  };
+
+  const handleDeleteReplay = (e: React.MouseEvent, streamId: string) => {
+    e.stopPropagation();
+    deleteLiveStream(streamId);
+    if (viewingStreamId === streamId) setViewingStreamId(null);
+  };
+
+  const pickBestRecordingMime = (stream: MediaStream): string => {
+    const hasVideo = stream.getVideoTracks().some((t) => t.readyState === 'live');
+    const candidates = hasVideo
+      ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+      : ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+    if (typeof MediaRecorder === 'undefined') return '';
+    return candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
+  };
+
+  const startBroadcastRecording = (stream: MediaStream) => {
+    recordedChunksRef.current = [];
+    if (typeof MediaRecorder === 'undefined') return;
+    if (stream.getTracks().length === 0) return;
+
+    try {
+      const mimeType = pickBestRecordingMime(stream);
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recordedMimeRef.current =
+        recorder.mimeType ||
+        mimeType ||
+        (stream.getVideoTracks().length > 0 ? 'video/webm' : 'audio/webm');
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.start(1000);
+      recorderRef.current = recorder;
+      setIsRecording(true);
+    } catch {
+      recorderRef.current = null;
+      setIsRecording(false);
+    }
+  };
+
+  const stopAndSaveRecording = async (streamId: string): Promise<{ url?: string; mime?: string }> => {
+    const recorder = recorderRef.current;
+    recorderRef.current = null;
+    setIsRecording(false);
+
+    if (!recorder || recorder.state === 'inactive') {
+      if (recordedChunksRef.current.length === 0) return {};
+    } else {
+      await new Promise<void>((resolve) => {
+        const done = () => resolve();
+        recorder.addEventListener('stop', done, { once: true });
+        try {
+          recorder.stop();
+        } catch {
+          resolve();
+        }
+        window.setTimeout(resolve, 1500);
+      });
+    }
+
+    const chunks = recordedChunksRef.current;
+    recordedChunksRef.current = [];
+    if (chunks.length === 0) return {};
+
+    try {
+      const mime = recordedMimeRef.current || 'video/webm';
+      const blob = new Blob(chunks, { type: mime });
+      if (blob.size < 100) return {};
+      const idbUrl = await saveMediaBlob(blob, `live_replay_${streamId}`);
+      return { url: idbUrl, mime };
+    } catch (err) {
+      console.error('Failed to save live replay', err);
+      return {};
+    }
+  };
+
+  const thumbnailRef = useRef<string>('');
+
+  const captureVideoThumbnail = (): string => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return '';
+    try {
+      const targetW = Math.min(640, video.videoWidth);
+      const targetH = Math.round((video.videoHeight / video.videoWidth) * targetW);
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      if (mirror && sourceType === 'camera') {
+        ctx.translate(targetW, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      return canvas.toDataURL('image/jpeg', 0.72);
+    } catch {
+      return '';
+    }
+  };
+
+  const handleGoLive = () => {
+    const initialThumb = captureVideoThumbnail();
+    thumbnailRef.current = initialThumb;
+    const created = createLiveStream({
+      id: `live_${Date.now()}`,
+      hostId: currentUser.id,
+      hostName: currentUser.name,
+      hostUsername: currentUser.username,
+      hostAvatar: currentUser.avatar,
+      title: title.trim() || `${currentUser.name.split(' ')[0]} is Live!`,
+      description: description.trim(),
+      audience,
+      filter,
+      sourceType,
+      startedAt: new Date().toISOString(),
+      thumbnailUrl: initialThumb || undefined,
+    });
+    setActiveHostStreamId(created.id);
+    setViewingStreamId(null);
+    setLiveSeconds(0);
+    liveStartRef.current = Date.now();
+    if (streamRef.current) {
+      startBroadcastRecording(streamRef.current);
+    }
+    if (timerRef.current !== null) window.clearInterval(timerRef.current);
+    timerRef.current = window.setInterval(() => {
+      setLiveSeconds(Math.floor((Date.now() - liveStartRef.current) / 1000));
+    }, 500);
+  };
+
+  const handleEndLive = async () => {
+    if (isSavingReplay) return;
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    const elapsed = Math.max(1, Math.floor((Date.now() - liveStartRef.current) / 1000));
+    const endingId = activeHostStreamId;
+    if (endingId) {
+      setIsSavingReplay(true);
+      const finalThumb = thumbnailRef.current || captureVideoThumbnail() || undefined;
+      thumbnailRef.current = '';
+      const saved = await stopAndSaveRecording(endingId);
+      const ended = endLiveStream(endingId, elapsed, saved.url, saved.mime, finalThumb);
+      setIsSavingReplay(false);
+      if (autoSavePost && ended) {
+        createPost(
+          `🔴 Went live: "${ended.title}" (${formatLiveDuration(elapsed)} • ${formatViewsCount(ended.views || ended.viewerCount)})${ended.description ? `\n${ended.description}` : ''}`,
+          finalThumb,
+          ended.audience,
+          { liveStreamId: ended.id, videoUrl: saved.url }
+        );
+      }
+    }
+    setActiveHostStreamId(null);
+    setLiveSeconds(0);
+  };
+
+  const handleSendComment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!focusedStreamId || !chatInput.trim()) return;
+    if (!prefs.liveAllowComments && activeHostStreamId === focusedStreamId) return;
+
+    addLiveComment(focusedStreamId, {
+      id: `lc_${Date.now()}`,
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userAvatar: currentUser.avatar,
+      text: chatInput.trim(),
+      createdAt: new Date().toISOString(),
+    });
+    setChatInput('');
+  };
+
+  const handleReact = (type: ReactionType) => {
+    if (!focusedStreamId) return;
+    const ev: LiveReactionEvent = {
+      id: `lr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type,
+      userId: currentUser.id,
+      createdAt: Date.now(),
+    };
+    seenReactionIdsRef.current.add(ev.id);
+    spawnFloatingBurst(type, ev.id);
+    addLiveReaction(focusedStreamId, ev);
+  };
+
+  const activeOthersLive = streams.filter((s) => s.status === 'live' && s.id !== activeHostStreamId);
+  const pastStreams = streams.filter((s) => s.status === 'ended').slice(0, 24);
+  const isHostingLive = Boolean(activeHostStreamId);
+  const isViewingLive = Boolean(viewingStreamId && focusedStream);
+  const isViewingReplay = Boolean(isViewingLive && focusedStream?.status === 'ended');
+  const stageFilter = isViewingLive ? focusedStream?.filter || 'none' : filter;
+  const focusedViews = Math.max(focusedStream?.views || 0, focusedStream?.viewerCount || 0);
+
+  return (
+    <div className="max-w-6xl mx-auto py-5 px-4 pb-16 space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          {isViewingLive ? (
+            <button
+              type="button"
+              onClick={() => setViewingStreamId(null)}
+              className="w-10 h-10 rounded-full bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 flex items-center justify-center hover:bg-gray-100 dark:hover:bg-gray-800 cursor-pointer"
+              title="Back to Live Studio"
+            >
+              <ArrowLeft size={18} />
+            </button>
+          ) : (
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-red-600 to-rose-500 text-white flex items-center justify-center shadow-md shrink-0">
+              <Radio size={22} />
+            </div>
+          )}
+          <div>
+            <h2 className="text-2xl font-bold text-gray-900 dark:text-white leading-tight flex items-center gap-2">
+              {isViewingLive ? focusedStream?.title : 'Live Video'}
+              {(isHostingLive || (isViewingLive && focusedStream?.status === 'live')) && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold uppercase tracking-wider animate-pulse">
+                  <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                  Live
+                </span>
+              )}
+              {isViewingReplay && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gray-800 dark:bg-gray-700 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                  Replay
+                </span>
+              )}
+            </h2>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {isViewingReplay
+                ? `Live replay by ${focusedStream?.hostName} • ${formatViewsCount(focusedViews)} • ${formatLiveDuration(focusedStream?.durationSec || 0)}`
+                : isViewingLive
+                ? `Watching ${focusedStream?.hostName} • ${formatViewsCount(focusedViews)}`
+                : 'Go live to show friends what you are doing right now — all broadcasts save as replays with views.'}
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('settings')}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-bold text-gray-700 dark:text-gray-200 shadow-xs cursor-pointer self-start sm:self-auto"
+        >
+          <Settings size={15} />
+          Live Settings
+        </button>
+      </div>
+
+      {/* Main Broadcast / Viewer Stage */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Video Theater */}
+        <div className="lg:col-span-8 flex flex-col gap-3">
+          <div className="relative aspect-video bg-gray-950 rounded-3xl overflow-hidden shadow-xl border border-gray-800 flex items-center justify-center">
+            {isViewingLive ? (
+              isViewingReplay && replayObjectUrl ? (
+                focusedStream?.recordingMime?.startsWith('audio/') ? (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-gray-950 to-indigo-950/70 p-6 text-center gap-4">
+                    <Avatar
+                      src={focusedStream.hostAvatar}
+                      alt={focusedStream.hostName}
+                      className="w-24 h-24 rounded-full ring-4 ring-blue-500/60 shadow-2xl"
+                      iconSize={44}
+                    />
+                    <div>
+                      <p className="text-white font-bold text-lg">{focusedStream.title}</p>
+                      <p className="text-gray-300 text-xs mt-0.5">
+                        Audio replay by {focusedStream.hostName} • {formatViewsCount(focusedViews)}
+                      </p>
+                    </div>
+                    <audio src={replayObjectUrl} controls autoPlay className="w-full max-w-md" />
+                  </div>
+                ) : (
+                  <video
+                    src={replayObjectUrl}
+                    controls
+                    playsInline
+                    autoPlay
+                    className="w-full h-full object-contain bg-black"
+                    style={{ filter: getFilterCss(stageFilter) }}
+                  />
+                )
+              ) : isViewingReplay && replayLoading ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center text-gray-300 gap-2">
+                  <RefreshCw size={24} className="animate-spin text-blue-400" />
+                  <p className="text-xs font-semibold">Loading live replay...</p>
+                </div>
+              ) : (
+                <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-gray-950 to-rose-950/60 p-6 text-center">
+                  <div className="relative mb-4">
+                    {!isViewingReplay && <span className="absolute -inset-2 rounded-full bg-red-500/30 animate-ping" />}
+                    <Avatar
+                      src={focusedStream?.hostAvatar}
+                      alt={focusedStream?.hostName}
+                      className={`relative w-24 h-24 rounded-full ring-4 ${isViewingReplay ? 'ring-gray-500' : 'ring-red-500'} shadow-2xl`}
+                      iconSize={44}
+                    />
+                  </div>
+                  <p className="text-white font-bold text-lg">
+                    {isViewingReplay ? `${focusedStream?.hostName}'s Live Ended` : `${focusedStream?.hostName} is Live!`}
+                  </p>
+                  <p className="text-gray-300 text-xs mt-1 max-w-md">
+                    {isViewingReplay
+                      ? focusedStream?.description || 'This broadcast ended without a saved video file. You can still browse comments, drop reactions, and see views below.'
+                      : focusedStream?.description || 'Hanging out live with FRIENDS CHAT — join the conversation and drop a reaction!'}
+                  </p>
+                  <div className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-gray-200 text-[11px] font-semibold backdrop-blur-xs">
+                    {isViewingReplay ? <Eye size={13} /> : focusedStream?.sourceType === 'screen' ? <Monitor size={13} /> : <Video size={13} />}
+                    <span>
+                      {isViewingReplay
+                        ? `${formatViewsCount(focusedViews)} • ${formatLiveDuration(focusedStream?.durationSec || 0)}`
+                        : focusedStream?.sourceType === 'screen'
+                        ? 'Screen Share Broadcast'
+                        : focusedStream?.sourceType === 'audio'
+                        ? 'Live Studio Audio'
+                        : 'Live Camera Broadcast'}
+                    </span>
+                  </div>
+                </div>
+              )
+            ) : (
+              <>
+                <video
+                  ref={videoRef}
+                  muted
+                  playsInline
+                  autoPlay
+                  className={`w-full h-full object-cover transition-all ${cameraEnabled && sourceType !== 'audio' ? 'opacity-100' : 'opacity-0'}`}
+                  style={{
+                    transform: mirror && sourceType === 'camera' ? 'scaleX(-1)' : 'none',
+                    filter: getFilterCss(stageFilter),
+                  }}
+                />
+                {(!cameraEnabled || sourceType === 'audio') && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-gray-950 to-indigo-950/60 p-6 text-center pb-20">
+                    <Avatar
+                      src={currentUser.avatar}
+                      alt={currentUser.name}
+                      className="w-24 h-24 rounded-full ring-4 ring-blue-500/40 mb-3 shadow-2xl"
+                      iconSize={44}
+                    />
+                    <p className="text-white font-bold text-base">
+                      {sourceType === 'audio' ? 'Studio Audio Mode' : 'Camera is Off'}
+                    </p>
+                    <p className="text-gray-400 text-xs mt-1 max-w-sm">
+                      {sourceType === 'audio'
+                        ? 'Allow camera access so you can see yourself live on screen.'
+                        : 'Turn your camera back on anytime.'}
+                    </p>
+                    <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void startCameraPreview()}
+                        disabled={isRetryingCamera}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-bold shadow-md cursor-pointer"
+                      >
+                        <RefreshCw size={13} className={isRetryingCamera ? 'animate-spin' : ''} />
+                        {isRetryingCamera ? 'Connecting...' : 'Turn On Camera'}
+                      </button>
+                      {isScreenBlockedByPolicy && (
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-bold backdrop-blur-xs"
+                        >
+                          <ExternalLink size={13} />
+                          Open in New Tab
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Top Overlay Badges */}
+            <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between pointer-events-none">
+              <div className="flex items-center gap-2">
+                {isViewingReplay ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/70 backdrop-blur-sm text-white text-xs font-extrabold shadow">
+                    <Clock size={12} />
+                    REPLAY • {formatLiveDuration(focusedStream?.durationSec || 0)}
+                  </span>
+                ) : (isHostingLive || isViewingLive) ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600 text-white text-xs font-extrabold shadow">
+                    <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                    LIVE {isHostingLive ? formatLiveDuration(liveSeconds) : ''}
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/60 backdrop-blur-sm text-white text-xs font-bold">
+                    <Sparkles size={12} className="text-amber-400" />
+                    Preview • {prefs.liveVideoQuality}
+                  </span>
+                )}
+
+                {isHostingLive && isRecording && (
+                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-black/65 backdrop-blur-sm text-red-300 text-[10px] font-extrabold uppercase tracking-wider">
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                    REC
+                  </span>
+                )}
+
+                {(isHostingLive || isViewingLive) && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-sm text-white text-xs font-semibold">
+                    <Eye size={12} />
+                    {formatViewsCount(focusedViews)}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 pointer-events-auto">
+                {isViewingReplay && replayObjectUrl && (
+                  <a
+                    href={replayObjectUrl}
+                    download={`${(focusedStream?.title || 'live-replay').replace(/[^a-z0-9-_]+/gi, '_')}.${focusedStream?.recordingMime?.includes('mp4') ? 'mp4' : 'webm'}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/65 hover:bg-black/80 backdrop-blur-sm text-white text-[11px] font-semibold"
+                    title="Download Replay"
+                  >
+                    <Download size={12} />
+                    Save
+                  </a>
+                )}
+                {stageFilter !== 'none' && (
+                  <span className="px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-sm text-white text-[11px] font-semibold capitalize pointer-events-none">
+                    {stageFilter} filter
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Floating Reactions Overlay */}
+            {(prefs.liveAllowReactions || isViewingLive) && (
+              <div className="absolute inset-0 pointer-events-none overflow-hidden">
+                {floatingBursts.map((b) => (
+                  <div
+                    key={b.key}
+                    className="animate-live-float absolute bottom-10"
+                    style={{ left: `${b.leftPct}%` }}
+                  >
+                    <ReactionIcon type={b.type} size={34} className="drop-shadow-lg" />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Quick Controls Overlay (when hosting/previewing) */}
+            {!isViewingLive && (
+              <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 flex items-center gap-2 px-3 py-2 rounded-full bg-black/65 backdrop-blur-md border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setMicEnabled((v) => !v)}
+                  className={`p-2.5 rounded-full transition-colors cursor-pointer ${
+                    micEnabled ? 'bg-white/15 text-white hover:bg-white/25' : 'bg-red-600 text-white'
+                  }`}
+                  title={micEnabled ? 'Mute mic' : 'Unmute mic'}
+                >
+                  {micEnabled ? <Mic size={17} /> : <MicOff size={17} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleCamera}
+                  className={`p-2.5 rounded-full transition-colors cursor-pointer ${
+                    cameraEnabled && sourceType !== 'audio' ? 'bg-white/15 text-white hover:bg-white/25' : 'bg-red-600 text-white'
+                  }`}
+                  title={cameraEnabled && sourceType !== 'audio' ? 'Turn camera off' : 'Turn camera on'}
+                >
+                  {cameraEnabled && sourceType !== 'audio' ? <Video size={17} /> : <VideoOff size={17} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void (sourceType === 'screen' ? startCameraPreview() : startScreenShare())}
+                  className={`p-2.5 rounded-full transition-colors cursor-pointer ${
+                    sourceType === 'screen' ? 'bg-blue-600 text-white' : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                  title={sourceType === 'screen' ? 'Switch back to camera' : 'Share screen'}
+                >
+                  <Monitor size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMirror((v) => !v)}
+                  className={`p-2.5 rounded-full transition-colors cursor-pointer ${
+                    mirror ? 'bg-white/25 text-white' : 'bg-white/10 text-gray-300 hover:bg-white/20'
+                  }`}
+                  title="Mirror camera"
+                >
+                  <FlipHorizontal size={17} />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {mediaError && !isViewingLive && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-xs">
+              <div className="flex items-start gap-2">
+                <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                <span>{mediaError}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0 pl-6 sm:pl-0">
+                <button
+                  type="button"
+                  onClick={() => void startCameraPreview()}
+                  disabled={isRetryingCamera}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-200/80 dark:bg-amber-900/70 hover:bg-amber-200 dark:hover:bg-amber-900 font-bold text-[11px] cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw size={12} className={isRetryingCamera ? 'animate-spin' : ''} />
+                  Retry Camera
+                </button>
+                {isScreenBlockedByPolicy && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAppLink()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-200/70 dark:bg-amber-900/60 hover:bg-amber-200 dark:hover:bg-amber-900 font-bold text-[11px] cursor-pointer"
+                    >
+                      <Copy size={12} />
+                      {copiedUrl ? 'Copied!' : 'Copy Link'}
+                    </button>
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px]"
+                    >
+                      <ExternalLink size={12} />
+                      Open in New Tab
+                    </a>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Filter Pills + Reaction Buttons */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-2.5 shadow-xs">
+            {!isViewingLive ? (
+              <div className="flex items-center gap-1.5 overflow-x-auto">
+                <span className="text-[11px] font-bold text-gray-400 px-1.5 uppercase tracking-wider shrink-0">Filter</span>
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer shrink-0 ${
+                      filter === f.id
+                        ? 'bg-red-600 text-white shadow-xs'
+                        : 'bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs font-semibold text-gray-500 px-2">
+                {isViewingReplay ? 'Send a reaction:' : 'Send a live reaction:'}
+              </span>
+            )}
+
+            {(isHostingLive || isViewingLive) && prefs.liveAllowReactions && (
+              <div className="flex items-center gap-1">
+                {QUICK_REACTIONS.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => handleReact(type)}
+                    className="p-1 rounded-full hover:scale-125 transition-transform cursor-pointer"
+                    title={`Send ${type} reaction`}
+                  >
+                    <ReactionIcon type={type} size={26} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Right Panel: Pre-Live Setup OR Live Chat */}
+        <div className="lg:col-span-4 bg-white dark:bg-gray-900 rounded-3xl border border-gray-200 dark:border-gray-800 shadow-sm flex flex-col overflow-hidden min-h-[420px]">
+          {isHostingLive || isViewingLive ? (
+            <>
+              <div className="p-4 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
+                <div>
+                  <h3 className="font-bold text-sm text-gray-900 dark:text-white">
+                    {isViewingReplay ? 'Replay Comments' : 'Live Chat'}
+                  </h3>
+                  <p className="text-[11px] text-gray-400 flex items-center gap-1.5">
+                    <span>{focusedStream?.comments.length || 0} comments</span>
+                    <span>•</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Eye size={11} />
+                      {formatViewsCount(focusedViews)}
+                    </span>
+                  </p>
+                </div>
+                {isHostingLive && (
+                  <button
+                    type="button"
+                    disabled={isSavingReplay}
+                    onClick={() => void handleEndLive()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-70 text-white text-xs font-bold shadow cursor-pointer"
+                  >
+                    <Square size={12} className="fill-current" />
+                    {isSavingReplay ? 'Saving...' : 'End Live'}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 max-h-[340px]">
+                {(!focusedStream?.comments || focusedStream.comments.length === 0) ? (
+                  <p className="text-center text-xs text-gray-400 py-10">
+                    No comments yet. Say hi to start the live chat!
+                  </p>
+                ) : (
+                  focusedStream.comments.map((c) => (
+                    <div key={c.id} className="flex items-start gap-2.5">
+                      <Avatar src={c.userAvatar} alt={c.userName} className="w-7 h-7 rounded-full shrink-0 mt-0.5" iconSize={14} />
+                      <div className="bg-gray-100 dark:bg-gray-800 rounded-2xl px-3 py-2 text-xs flex-1 min-w-0">
+                        <span className="font-bold text-gray-900 dark:text-white mr-1.5">{c.userName}</span>
+                        <span className="text-gray-700 dark:text-gray-300 break-words">{c.text}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+                <div ref={chatEndRef} />
+              </div>
+
+              <form onSubmit={handleSendComment} className="p-3 border-t border-gray-200 dark:border-gray-800 flex items-center gap-2">
+                <input
+                  type="text"
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  disabled={!prefs.liveAllowComments && isHostingLive}
+                  placeholder={prefs.liveAllowComments || isViewingLive ? 'Say something live...' : 'Live comments disabled'}
+                  className="flex-1 bg-gray-100 dark:bg-gray-800 px-3.5 py-2.5 rounded-full text-xs text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-red-500/40"
+                />
+                <button
+                  type="submit"
+                  disabled={!chatInput.trim()}
+                  className="p-2.5 rounded-full bg-red-600 hover:bg-red-700 disabled:bg-gray-300 dark:disabled:bg-gray-800 text-white cursor-pointer disabled:cursor-not-allowed"
+                  title="Send live comment"
+                >
+                  <Send size={15} />
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="p-5 flex-1 flex flex-col gap-4">
+              <div>
+                <h3 className="font-bold text-lg text-gray-900 dark:text-white">Broadcast Setup</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Let friends see what you're up to in real time.</p>
+              </div>
+
+              <div className="space-y-3 flex-1">
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">Live Title</label>
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="What's happening?"
+                    className="w-full bg-gray-100 dark:bg-gray-800 px-3.5 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-red-500/40"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">Description</label>
+                  <textarea
+                    rows={3}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Tell friends what you are doing..."
+                    className="w-full bg-gray-100 dark:bg-gray-800 px-3.5 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-red-500/40 resize-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1">Who can watch?</label>
+                  <div className="relative">
+                    <select
+                      value={audience}
+                      onChange={(e) => setAudience(e.target.value as 'public' | 'friends' | 'only_me')}
+                      className="w-full bg-gray-100 dark:bg-gray-800 px-3.5 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white outline-none cursor-pointer"
+                    >
+                      <option value="public">🌍 Public (Everyone)</option>
+                      <option value="friends">👥 Friends Only</option>
+                      <option value="only_me">🔒 Only Me (Test)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2.5 text-xs text-gray-600 dark:text-gray-300 cursor-pointer pt-1">
+                  <input
+                    type="checkbox"
+                    checked={autoSavePost}
+                    onChange={(e) => setAutoSavePost(e.target.checked)}
+                    className="accent-red-600 w-4 h-4 rounded cursor-pointer"
+                  />
+                  Share a recap post to News Feed when Live ends
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGoLive}
+                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-red-600 to-rose-600 hover:brightness-110 text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition-all cursor-pointer"
+              >
+                <Radio size={18} />
+                Go Live Now
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Live Now From Other Users / Tabs */}
+      {activeOthersLive.length > 0 && (
+        <section className="space-y-3">
+          <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
+            Happening Live Now ({activeOthersLive.length})
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {activeOthersLive.map((s) => (
+              <div
+                key={s.id}
+                onClick={() => handleOpenStream(s.id)}
+                className="group bg-white dark:bg-gray-900 rounded-2xl border border-red-200 dark:border-red-900/60 overflow-hidden shadow-sm hover:shadow-md transition-all cursor-pointer"
+              >
+                <div className="relative h-36 bg-gradient-to-br from-slate-900 to-rose-950 flex items-center justify-center overflow-hidden">
+                  {s.thumbnailUrl ? (
+                    <>
+                      <img src={s.thumbnailUrl} alt={s.title} className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform" />
+                      <div className="absolute inset-0 bg-black/25" />
+                    </>
+                  ) : (
+                    <Avatar src={s.hostAvatar} alt={s.hostName} className="w-16 h-16 rounded-full ring-4 ring-red-500 shadow-lg group-hover:scale-105 transition-transform" iconSize={30} />
+                  )}
+                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold uppercase animate-pulse">
+                    LIVE
+                  </span>
+                  <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/60 text-white text-[10px] font-semibold inline-flex items-center gap-1">
+                    <Eye size={10} /> {Math.max(s.views || 0, s.viewerCount || 1)}
+                  </span>
+                  <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/60 text-white text-[11px] font-bold inline-flex items-center gap-1">
+                    <Play size={11} className="fill-current" /> Watch Live
+                  </span>
+                </div>
+                <div className="p-3.5">
+                  <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                    {s.hostName} • {formatViewsCount(Math.max(s.views || 0, s.viewerCount || 1))} • {s.comments.length} comments
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Past / Ended Live Replays */}
+      {pastStreams.length > 0 && (
+        <section className="space-y-3">
+          <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+            <Clock size={17} className="text-gray-400" />
+            Recent Live Replays ({pastStreams.length})
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {pastStreams.map((s) => {
+              const views = Math.max(s.views || 0, s.viewerCount || 0);
+              return (
+                <div
+                  key={s.id}
+                  onClick={() => handleOpenStream(s.id)}
+                  className="group bg-white dark:bg-gray-900 rounded-2xl border border-gray-200 dark:border-gray-800 overflow-hidden shadow-xs hover:shadow-md transition-all cursor-pointer flex flex-col"
+                >
+                  <div className="relative h-36 bg-gradient-to-br from-slate-800 via-gray-900 to-indigo-950 flex items-center justify-center overflow-hidden">
+                    {s.thumbnailUrl ? (
+                      <>
+                        <img src={s.thumbnailUrl} alt={s.title} className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform" />
+                        <div className="absolute inset-0 bg-black/25" />
+                      </>
+                    ) : (
+                      <Avatar
+                        src={s.hostAvatar}
+                        alt={s.hostName}
+                        className="w-16 h-16 rounded-full ring-2 ring-white/40 shadow-lg group-hover:scale-105 transition-transform"
+                        iconSize={30}
+                      />
+                    )}
+                    <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-extrabold uppercase tracking-wider">
+                      {s.recordingUrl ? 'REPLAY' : 'ENDED'}
+                    </span>
+                    <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-semibold inline-flex items-center gap-1">
+                      <Eye size={10} /> {views}
+                    </span>
+                    <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/65 text-white text-[10px] font-semibold">
+                      {formatLiveDuration(s.durationSec || 0)}
+                    </span>
+                    <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-blue-600 group-hover:bg-blue-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow">
+                      <Play size={11} className="fill-current" /> Watch Replay
+                    </span>
+                  </div>
+                  <div className="p-3.5 flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                        {s.hostName} • {formatViewsCount(views)}
+                      </p>
+                      <p className="text-[10px] text-gray-400 flex items-center gap-1.5 mt-0.5">
+                        {s.audience === 'public' ? <Globe size={10} /> : s.audience === 'friends' ? <Users size={10} /> : <Lock size={10} />}
+                        <span>{new Date(s.startedAt).toLocaleString()}</span>
+                        <span>• {s.comments.length} comments</span>
+                      </p>
+                    </div>
+                    {s.hostId === currentUser.id && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteReplay(e, s.id)}
+                        title="Delete replay"
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

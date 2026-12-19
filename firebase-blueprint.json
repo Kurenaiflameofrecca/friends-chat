@@ -1,0 +1,72 @@
+{
+  "entities": {
+    "User": {
+      "name": "User",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 100 },
+        "avatar": { "type": "string" },
+        "coverPhoto": { "type": "string" },
+        "bio": { "type": "string", "maxLength": 300 },
+        "location": { "type": "string" },
+        "createdAt": { "type": "string" }
+      }
+    },
+    "Post": {
+      "name": "Post",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "content": { "type": "string", "maxLength": 2000 },
+        "image": { "type": "string" },
+        "createdAt": { "type": "string" }
+      }
+    },
+    "Comment": {
+      "name": "Comment",
+      "properties": {
+        "id": { "type": "string" },
+        "postId": { "type": "string" },
+        "userId": { "type": "string" },
+        "content": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string" }
+      }
+    },
+    "Message": {
+      "name": "Message",
+      "properties": {
+        "id": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "text": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "paths": {
+      "users/{userId}": {
+        "schema": "User",
+        "read": "isAuthenticated()",
+        "write": "isOwner(userId)"
+      },
+      "posts/{postId}": {
+        "schema": "Post",
+        "read": "isAuthenticated()",
+        "write": "isAuthenticated()"
+      },
+      "comments/{commentId}": {
+        "schema": "Comment",
+        "read": "isAuthenticated()",
+        "write": "isAuthenticated()"
+      },
+      "messages/{messageId}": {
+        "schema": "Message",
+        "read": "isAuthenticated()",
+        "write": "isAuthenticated()"
+      }
+    }
+  }
+}
