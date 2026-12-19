@@ -157,18 +157,15 @@ export function AuthModal() {
 
   const handleSelectAccount = (user: User) => {
     setError('');
-    const saved = getUserPassword(user.id);
-    if (!saved) {
-      login(user.email || user.phone || user.username, 'password123');
-      return;
+    const res = login(user.email || user.phone || user.username || user.name, getUserPassword(user.id) || 'password123');
+    if (!res.success) {
+      setContact(user.email || user.phone || user.username);
+      setPassword('');
+      setView('login');
+      setTimeout(() => {
+        passwordInputRef.current?.focus();
+      }, 100);
     }
-
-    setContact(user.email || user.phone || user.username);
-    setPassword('');
-    setView('login');
-    setTimeout(() => {
-      passwordInputRef.current?.focus();
-    }, 100);
   };
 
   const openForgotPassword = (initialTarget?: string) => {
