@@ -530,6 +530,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
 
     fetchServerSync();
+    const intervalId = setInterval(fetchServerSync, 600);
 
     let es: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
@@ -633,6 +634,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     return () => {
+      clearInterval(intervalId);
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
