@@ -528,7 +528,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         })
         .catch(() => {});
 
-      void fetch('/api/cloud/data')
+      void fetch('/api/cloud/data?_=' + Date.now())
         .then((res) => (res.ok ? res.json() : null))
         .then((cloudData) => {
           if (!cloudData) return;
