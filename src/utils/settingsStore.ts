@@ -180,6 +180,57 @@ export function formatSampleDate(date: Date, format: UserSettings['dateFormat'])
 }
 
 const HIDDEN_DEVICE_ACCOUNTS_KEY = 'fc_hidden_device_accounts';
+const DEVICE_ACCOUNTS_KEY = 'fc_device_account_ids';
+
+export function getDeviceAccountIds(): string[] {
+  try {
+    const raw = localStorage.getItem(DEVICE_ACCOUNTS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+    // Migrate existing browser passwords once so a user's previously used accounts on THIS browser stay remembered
+    const passMap = JSON.parse(localStorage.getItem(PASSWORDS_KEY) || '{}') as Record<string, string>;
+    const migrated = Object.keys(passMap).filter((id) => Boolean(passMap[id]));
+    if (migrated.length > 0) {
+      localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(migrated));
+    }
+    return migrated;
+  } catch {
+    return [];
+  }
+}
+
+export function rememberDeviceAccount(userId: string): string[] {
+  if (!userId) return getDeviceAccountIds();
+  const next = Array.from(new Set([...getDeviceAccountIds(), userId]));
+  try {
+    localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
+}
+
+export function forgetDeviceAccount(userId: string): string[] {
+  const next = getDeviceAccountIds().filter((id) => id !== userId);
+  try {
+    localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
+}
+
+export function clearDeviceAccounts(): string[] {
+  try {
+    localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify([]));
+    localStorage.removeItem(HIDDEN_DEVICE_ACCOUNTS_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return [];
+}
 
 export function getHiddenDeviceAccountIds(): string[] {
   try {

@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI } from '@google/genai';
@@ -585,6 +586,84 @@ async function startServer() {
     });
   });
 
+  // Server-side salted scrypt password verification (stored separately so secrets never leak in /api/sync/state)
+  const AUTH_SECRETS_FILE = path.join(DATA_DIR, 'auth-secrets.json');
+  interface AuthSecretRecord {
+    salt: string;
+    hash: string;
+    updatedAt: number;
+  }
+
+  function loadAuthSecrets(): Record<string, AuthSecretRecord> {
+    try {
+      if (fs.existsSync(AUTH_SECRETS_FILE)) {
+        const raw = fs.readFileSync(AUTH_SECRETS_FILE, 'utf-8');
+        const parsed = JSON.parse(raw) as Record<string, AuthSecretRecord>;
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      }
+    } catch {
+      // Ignore read error
+    }
+    return {};
+  }
+
+  let authSecrets: Record<string, AuthSecretRecord> = loadAuthSecrets();
+
+  function saveAuthSecrets() {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(AUTH_SECRETS_FILE, JSON.stringify(authSecrets), 'utf-8');
+    } catch {
+      // Ignore write error
+    }
+  }
+
+  function hashPasswordWithSalt(password: string, salt?: string): { salt: string; hash: string } {
+    const actualSalt = salt || crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, actualSalt, 64).toString('hex');
+    return { salt: actualSalt, hash: derived };
+  }
+
+  app.post('/api/auth/set-password', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { userId?: string; password?: string };
+    const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!userId || password.length < 6) {
+      res.status(400).json({ ok: false, error: 'Valid userId and password (min 6 chars) required.' });
+      return;
+    }
+    const { salt, hash } = hashPasswordWithSalt(password);
+    authSecrets[userId] = { salt, hash, updatedAt: Date.now() };
+    saveAuthSecrets();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/verify', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { userId?: string; password?: string };
+    const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!userId) {
+      res.status(400).json({ ok: false, hasPassword: false, valid: false });
+      return;
+    }
+    const record = authSecrets[userId];
+    if (!record || !record.salt || !record.hash) {
+      res.json({ ok: true, hasPassword: false, valid: false });
+      return;
+    }
+    if (!password) {
+      res.json({ ok: true, hasPassword: true, valid: false });
+      return;
+    }
+    const candidate = hashPasswordWithSalt(password, record.salt).hash;
+    const valid =
+      candidate.length === record.hash.length &&
+      crypto.timingSafeEqual(Buffer.from(candidate, 'hex'), Buffer.from(record.hash, 'hex'));
+    res.json({ ok: true, hasPassword: true, valid });
+  });
+
   // Full online cloud data store for messages, posts, conversations, stories, reels, groups, pages, events, marketplace, reports, and live streams across mobile & laptop
   const CLOUD_DATA_FILE = path.join(DATA_DIR, 'cloud-store.json');
   interface CloudStore {
@@ -995,6 +1074,10 @@ async function startServer() {
     syncState.version += 1;
     syncState.updatedAt = Date.now();
     saveSyncState();
+    if (authSecrets[targetId]) {
+      delete authSecrets[targetId];
+      saveAuthSecrets();
+    }
     broadcastSync();
 
     res.json({

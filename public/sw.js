@@ -1,4 +1,4 @@
-const CACHE_NAME = 'friendschat-v3';
+const CACHE_NAME = 'friendschat-v4';
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',
@@ -52,7 +52,7 @@ self.addEventListener('fetch', (event) => {
 
   // Network-first with cache fallback for static assets
   event.respondWith(
-    fetch(request)
+    fetch(request, { cache: 'no-store' })
       .then((response) => {
         if (response && response.ok) {
           const copy = response.clone();

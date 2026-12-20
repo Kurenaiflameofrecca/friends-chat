@@ -9,6 +9,7 @@ import {
   getUserPassword,
   setUserPassword,
   unhideDeviceAccount,
+  rememberDeviceAccount,
 } from '../utils/settingsStore';
 import { getLiveStreams, applyCloudLiveStreams } from '../utils/liveStore';
 
@@ -113,9 +114,9 @@ interface AuthContextType {
   activeMessageToast: MessageToastData | null;
   dismissMessageToast: () => void;
 
-  login: (identifier: string, pass: string) => { success: boolean; error?: string; user?: User };
-  resetPassword: (identifier: string, newPass: string) => { ok: boolean; error?: string };
-  register: (payload: RegisterPayload) => { ok: boolean; error?: string };
+  login: (identifier: string, pass: string) => Promise<{ success: boolean; error?: string; user?: User }>;
+  resetPassword: (identifier: string, newPass: string) => Promise<{ ok: boolean; error?: string }>;
+  register: (payload: RegisterPayload) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
   switchUser: (userId: string) => void;
   updateUserProfile: (updated: Partial<User>) => { ok: boolean; error?: string };
@@ -933,18 +934,57 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     .filter(c => c.participantIds.includes(currentUser.id))
     .reduce((total, c) => total + (c.unreadCount?.[currentUser.id] || 0), 0);
 
-  const login = (
+  const syncServerPassword = async (userId: string, pass: string) => {
+    try {
+      await fetch('/api/auth/set-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, password: pass }),
+      });
+    } catch {
+      // Ignore transient network error
+    }
+  };
+
+  const verifyServerPassword = async (
+    userId: string,
+    pass: string
+  ): Promise<{ reachable: boolean; hasPassword: boolean; valid: boolean }> => {
+    try {
+      const res = await fetch('/api/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, password: pass }),
+      });
+      if (!res.ok) return { reachable: false, hasPassword: false, valid: false };
+      const data = (await res.json()) as { hasPassword?: boolean; valid?: boolean };
+      return {
+        reachable: true,
+        hasPassword: Boolean(data.hasPassword),
+        valid: Boolean(data.valid),
+      };
+    } catch {
+      return { reachable: false, hasPassword: false, valid: false };
+    }
+  };
+
+  const login = async (
     identifier: string,
     pass: string
-  ): { success: boolean; error?: string; user?: User } => {
+  ): Promise<{ success: boolean; error?: string; user?: User }> => {
     const trimmed = identifier.trim();
     if (!trimmed) {
       return { success: false, error: 'Please enter your mobile number, email, username, or name.' };
     }
 
-    // Always fetch fresh users from database storage so newly registered accounts are immediately discoverable
-    const allUsers = db.getUsers();
-    const found = findUserByIdentifier(allUsers, trimmed);
+    let allUsers = db.getUsers();
+    let found = findUserByIdentifier(allUsers, trimmed);
+
+    if (!found) {
+      await fetchServerSync();
+      allUsers = db.getUsers();
+      found = findUserByIdentifier(allUsers, trimmed);
+    }
 
     if (!found) {
       return {
@@ -953,32 +993,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
     }
 
-    const savedPass = getUserPassword(found.id);
-    // If no password set yet or on a new device (like mobile browser), allow direct login or auto-initialize for Founder
-    const isFounderAccount = found.email.toLowerCase() === 'dareencutie22@gmail.com' || found.isFounder;
-    if (!savedPass) {
-      if (isFounderAccount || (pass && pass.length >= 6)) {
-        setUserPassword(found.id, pass || 'password123');
-      }
-      db.setCurrentUser(found.id);
-      unhideDeviceAccount(found.id);
-      setCurrentUser(found);
-      setActiveConversationId(null);
-      setIsAuthenticated(true);
-      refreshData(found.id);
-      return { success: true, user: found };
-    }
-
-    // Check exact password or fallback for Founder on new device
-    const isCorrect = pass === savedPass || pass.trim() === savedPass.trim() || (isFounderAccount && pass.length >= 6);
-    if (!isCorrect) {
+    if (found.isBanned) {
       return {
         success: false,
-        error: 'Incorrect email, phone, or password. Please try again.',
+        error: 'This account has been suspended.',
       };
     }
 
+    const serverCheck = await verifyServerPassword(found.id, pass);
+    const savedPass = getUserPassword(found.id);
+
+    if (serverCheck.reachable && serverCheck.hasPassword) {
+      if (!serverCheck.valid) {
+        return {
+          success: false,
+          error: 'Incorrect email, phone, or password. Please try again.',
+        };
+      }
+      setUserPassword(found.id, pass);
+    } else if (savedPass) {
+      const isCorrect = pass === savedPass || pass.trim() === savedPass.trim();
+      if (!isCorrect) {
+        return {
+          success: false,
+          error: 'Incorrect email, phone, or password. Please try again.',
+        };
+      }
+      if (serverCheck.reachable && !serverCheck.hasPassword) {
+        void syncServerPassword(found.id, pass);
+      }
+    } else {
+      // First-time password setup for an account without any stored password yet
+      if (!pass || pass.trim().length < 6) {
+        return {
+          success: false,
+          error: 'Please enter a password (at least 6 characters).',
+        };
+      }
+      setUserPassword(found.id, pass);
+      void syncServerPassword(found.id, pass);
+    }
+
     db.setCurrentUser(found.id);
+    rememberDeviceAccount(found.id);
     unhideDeviceAccount(found.id);
     setCurrentUser(found);
     setActiveConversationId(null);
@@ -987,7 +1044,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { success: true, user: found };
   };
 
-  const resetPassword = (identifier: string, newPass: string): { ok: boolean; error?: string } => {
+  const resetPassword = async (
+    identifier: string,
+    newPass: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     const trimmed = identifier.trim();
     if (!trimmed) {
       return { ok: false, error: 'Please enter your mobile number, email, or name.' };
@@ -996,14 +1056,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Password must be at least 6 characters.' };
     }
 
-    const allUsers = db.getUsers();
-    const found = findUserByIdentifier(allUsers, trimmed);
+    let allUsers = db.getUsers();
+    let found = findUserByIdentifier(allUsers, trimmed);
+    if (!found) {
+      await fetchServerSync();
+      allUsers = db.getUsers();
+      found = findUserByIdentifier(allUsers, trimmed);
+    }
     if (!found) {
       return { ok: false, error: `No account found matching "${trimmed}".` };
     }
 
     setUserPassword(found.id, newPass);
+    await syncServerPassword(found.id, newPass);
     db.setCurrentUser(found.id);
+    rememberDeviceAccount(found.id);
     unhideDeviceAccount(found.id);
     setCurrentUser(found);
     setActiveConversationId(null);
@@ -1012,7 +1079,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return { ok: true };
   };
 
-  const register = (payload: RegisterPayload): { ok: boolean; error?: string } => {
+  const register = async (payload: RegisterPayload): Promise<{ ok: boolean; error?: string }> => {
     const cleanFirst = (payload.firstName || '').trim();
     const cleanMiddle = (payload.middleName || '').trim();
     const cleanLast = (payload.lastName || '').trim();
@@ -1043,6 +1110,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: 'Password must be at least 6 characters.' };
     }
 
+    await fetchServerSync();
     const allUsers = db.getUsers();
     const existing = allUsers.find((u) => {
       if (emailContact && u.email && u.email.toLowerCase() === cleanContact.toLowerCase()) return true;
@@ -1102,8 +1170,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     db.addUser(newUser);
     setUserPassword(newUser.id, cleanPass);
+    rememberDeviceAccount(newUser.id);
     unhideDeviceAccount(newUser.id);
-    pushServerUpsertUser(newUser);
+    await syncServerPassword(newUser.id, cleanPass);
+    await pushServerUpsertUser(newUser);
 
     db.setCurrentUser(newUser.id);
     setUsers(db.getUsers());
