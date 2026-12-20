@@ -9,6 +9,8 @@ import {
   Users,
   Trash2,
   Clock,
+  Edit3,
+  Share2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
@@ -19,12 +21,14 @@ import { Avatar } from '../components/Avatar';
 type EventFilter = 'all' | 'going' | 'upcoming';
 
 export function EventsPage() {
-  const { currentUser, users, setSelectedProfileUser, setActiveTab } = useAuth();
+  const { currentUser, users, createPost, setSelectedProfileUser, setActiveTab } = useAuth();
   const [events, setEvents] = useState<EventItem[]>(() => db.getEvents());
   const [filter, setFilter] = useState<EventFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewingEventId, setViewingEventId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [copiedEventId, setCopiedEventId] = useState<string | null>(null);
+  const [sharedFeedEventId, setSharedFeedEventId] = useState<string | null>(null);
 
   // Create modal state
   const [showModal, setShowModal] = useState(false);
@@ -37,21 +41,44 @@ export function EventsPage() {
   );
   const [isUploading, setIsUploading] = useState(false);
 
+  // Edit modal state
+  const [editingEvent, setEditingEvent] = useState<EventItem | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editDate, setEditDate] = useState('');
+  const [editLocation, setEditLocation] = useState('');
+  const [editCoverPhoto, setEditCoverPhoto] = useState('');
+  const [isUploadingEdit, setIsUploadingEdit] = useState(false);
+
   const viewingEvent = useMemo(
     () => events.find((e) => e.id === viewingEventId) || null,
     [events, viewingEventId]
   );
 
   useEffect(() => {
+    const refreshEvents = () => setEvents(db.getEvents());
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'fc_events') refreshEvents();
+    };
+    window.addEventListener('fc-cloud-updated', refreshEvents);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('fc-cloud-updated', refreshEvents);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
+
+  useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (confirmDeleteId) setConfirmDeleteId(null);
+      else if (editingEvent && !isUploadingEdit) setEditingEvent(null);
       else if (viewingEventId) setViewingEventId(null);
       else if (showModal && !isUploading) setShowModal(false);
     };
     document.addEventListener('keydown', handleEsc);
     return () => document.removeEventListener('keydown', handleEsc);
-  }, [confirmDeleteId, viewingEventId, showModal, isUploading]);
+  }, [confirmDeleteId, editingEvent, isUploadingEdit, viewingEventId, showModal, isUploading]);
 
   const filteredEvents = useMemo(() => {
     const now = Date.now();
@@ -112,11 +139,61 @@ export function EventsPage() {
   };
 
   const handleDeleteEvent = (eventId: string) => {
-    const remaining = db.getEvents().filter((ev) => ev.id !== eventId);
-    db.saveEvents(remaining);
-    setEvents(remaining);
+    db.deleteEvent(eventId);
+    setEvents(db.getEvents());
     setConfirmDeleteId(null);
     setViewingEventId(null);
+  };
+
+  const handleOpenEditEvent = (ev: EventItem) => {
+    setEditingEvent(ev);
+    setEditTitle(ev.title);
+    setEditDescription(ev.description);
+    setEditDate(ev.date);
+    setEditLocation(ev.location);
+    setEditCoverPhoto(ev.coverPhoto);
+  };
+
+  const handleSaveEditEvent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEvent || !editTitle.trim() || !editDate || isUploadingEdit) return;
+    const updated: EventItem = {
+      ...editingEvent,
+      title: editTitle.trim(),
+      description: editDescription.trim(),
+      date: editDate,
+      location: editLocation.trim() || 'Online',
+      coverPhoto: editCoverPhoto || editingEvent.coverPhoto,
+    };
+    db.updateEvent(updated);
+    setEvents(db.getEvents());
+    setEditingEvent(null);
+  };
+
+  const handleCopyInvite = (ev: EventItem, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const url = `${window.location.origin}${window.location.pathname}#event-${ev.id}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(() => {});
+    }
+    setCopiedEventId(ev.id);
+    window.setTimeout(() => {
+      setCopiedEventId((prev) => (prev === ev.id ? null : prev));
+    }, 2200);
+  };
+
+  const handleShareEventToFeed = (ev: EventItem) => {
+    const dt = new Date(ev.date || ev.createdAt);
+    const when = `${dt.toLocaleDateString()} at ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    createPost(
+      `📅 Join me at "${ev.title}"!\n🗓 ${when}\n📍 ${ev.location}${ev.description ? `\n\n${ev.description}` : ''}`,
+      ev.coverPhoto,
+      'public'
+    );
+    setSharedFeedEventId(ev.id);
+    window.setTimeout(() => {
+      setSharedFeedEventId((prev) => (prev === ev.id ? null : prev));
+    }, 2500);
   };
 
   const handleOpenProfile = (user: User) => {
@@ -230,6 +307,7 @@ export function EventsPage() {
                     <img
                       src={ev.coverPhoto}
                       alt={ev.title}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                     <div className="absolute top-3 left-3 w-12 rounded-xl bg-white/95 dark:bg-slate-900/95 shadow text-center py-1.5 leading-none tabular-nums">
@@ -315,6 +393,7 @@ export function EventsPage() {
                 <img
                   src={viewingEvent.coverPhoto}
                   alt={viewingEvent.title}
+                  referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
                 <button
@@ -411,11 +490,11 @@ export function EventsPage() {
                 )}
               </div>
 
-              <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex items-center gap-2">
+              <div className="p-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleAttend(viewingEvent.id)}
-                  className={`flex-1 py-2.5 rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`flex-1 min-w-[140px] py-2.5 rounded-xl font-semibold text-sm transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
                     isAttending
                       ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
                       : 'bg-blue-600 hover:bg-blue-700 text-white'
@@ -429,15 +508,46 @@ export function EventsPage() {
                     'Interested / RSVP'
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => handleShareEventToFeed(viewingEvent)}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    sharedFeedEventId === viewingEvent.id
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                  title="Post to News Feed"
+                >
+                  {sharedFeedEventId === viewingEvent.id ? <Check size={15} /> : <Share2 size={15} />}
+                  {sharedFeedEventId === viewingEvent.id ? 'Posted!' : 'Share'}
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => handleCopyInvite(viewingEvent, e)}
+                  className="px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                  title="Copy invite link"
+                >
+                  {copiedEventId === viewingEvent.id ? 'Copied!' : 'Copy Link'}
+                </button>
                 {canDelete && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteId(viewingEvent.id)}
-                    className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 cursor-pointer"
-                    title="Delete event"
-                  >
-                    <Trash2 size={17} />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEditEvent(viewingEvent)}
+                      className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                      title="Edit event"
+                    >
+                      <Edit3 size={17} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(viewingEvent.id)}
+                      className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 cursor-pointer"
+                      title="Delete event"
+                    >
+                      <Trash2 size={17} />
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -550,6 +660,115 @@ export function EventsPage() {
                   className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold py-2.5 rounded-xl text-sm shadow-xs cursor-pointer"
                 >
                   {isUploading ? 'Uploading...' : 'Create Event'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Event Modal */}
+      {editingEvent && (
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isUploadingEdit) setEditingEvent(null);
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                Edit Event
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingEvent(null)}
+                className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditEvent} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Event Title
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Date &amp; Time
+                </label>
+                <input
+                  type="datetime-local"
+                  required
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value)}
+                  className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Location
+                </label>
+                <input
+                  type="text"
+                  value={editLocation}
+                  onChange={(e) => setEditLocation(e.target.value)}
+                  className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  Description
+                </label>
+                <textarea
+                  rows={2}
+                  value={editDescription}
+                  onChange={(e) => setEditDescription(e.target.value)}
+                  className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white outline-none resize-none focus:ring-2 focus:ring-blue-500/30"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                  Cover Photo
+                </label>
+                <ImageUploadBox
+                  value={editCoverPhoto}
+                  onChange={setEditCoverPhoto}
+                  folder="posts"
+                  label="Update Event Cover"
+                  helperText="Landscape image recommended"
+                  maxDimension={1280}
+                  previewClassName="h-28"
+                  onUploadingChange={setIsUploadingEdit}
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditingEvent(null)}
+                  className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold py-2.5 rounded-xl text-sm cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUploadingEdit}
+                  className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold py-2.5 rounded-xl text-sm shadow-xs cursor-pointer"
+                >
+                  {isUploadingEdit ? 'Uploading...' : 'Save Changes'}
                 </button>
               </div>
             </form>

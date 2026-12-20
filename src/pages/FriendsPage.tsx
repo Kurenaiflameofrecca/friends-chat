@@ -9,12 +9,15 @@ import {
   X,
   Check,
   Plus,
+  Phone,
+  Video,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useCall } from '../context/CallContext';
 import { Avatar } from '../components/Avatar';
 import { User } from '../types';
 
-type PeopleTab = 'all' | 'discover' | 'requests' | 'friends' | 'following';
+type PeopleTab = 'all' | 'online' | 'discover' | 'requests' | 'friends' | 'following';
 
 export function FriendsPage() {
   const {
@@ -30,6 +33,7 @@ export function FriendsPage() {
     setActiveConversationId,
     setSelectedProfileUser,
   } = useAuth();
+  const { startCall } = useCall();
 
   const [activeFilter, setActiveFilter] = useState<PeopleTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -70,9 +74,17 @@ export function FriendsPage() {
     [otherUsers, currentUser.friends]
   );
 
+  const onlineUsers = useMemo(
+    () => otherUsers.filter((u) => Boolean(u.isOnline)),
+    [otherUsers]
+  );
+
   const displayedUsers = useMemo(() => {
     let base: User[];
     switch (activeFilter) {
+      case 'online':
+        base = onlineUsers;
+        break;
       case 'friends':
         base = myFriends;
         break;
@@ -106,7 +118,7 @@ export function FriendsPage() {
         location.includes(q)
       );
     });
-  }, [activeFilter, myFriends, myFollowing, incomingRequests, discoverPeople, otherUsers, searchQuery]);
+  }, [activeFilter, onlineUsers, myFriends, myFollowing, incomingRequests, discoverPeople, otherUsers, searchQuery]);
 
   const handleStartChat = (userId: string) => {
     const convId = startConversation(userId);
@@ -114,9 +126,30 @@ export function FriendsPage() {
     setActiveTab('messenger');
   };
 
+  const handleQuickCall = (user: User, type: 'audio' | 'video') => {
+    const convId = startConversation(user.id);
+    if (!convId) return;
+    void startCall(
+      {
+        id: user.id,
+        name: user.name,
+        avatar: user.avatar,
+        isOnline: user.isOnline,
+      },
+      type,
+      convId
+    );
+  };
+
   const handleViewProfile = (user: User) => {
     setSelectedProfileUser(user);
     setActiveTab('profile');
+  };
+
+  const getMutualFriendsCount = (user: User) => {
+    if (user.isFounder || currentUser.isFounder) return 0;
+    const mySet = new Set(currentUser.friends || []);
+    return (user.friends || []).filter((id) => id !== currentUser.id && mySet.has(id)).length;
   };
 
   const getRelationStatus = (user: User) => {
@@ -134,6 +167,7 @@ export function FriendsPage() {
 
   const tabs: { id: PeopleTab; label: string; count: number; highlight?: boolean }[] = [
     { id: 'all', label: 'All People', count: otherUsers.length },
+    { id: 'online', label: 'Online', count: onlineUsers.length },
     { id: 'discover', label: 'Discover', count: discoverPeople.length },
     {
       id: 'requests',
@@ -150,6 +184,7 @@ export function FriendsPage() {
     if (status === 'followable' || status === 'following') {
       return `${followerCount} ${followerCount === 1 ? 'follower' : 'followers'}${user.location ? ` · ${user.location}` : ''}`;
     }
+    const mutual = getMutualFriendsCount(user);
     const statusText =
       status === 'friend'
         ? 'Friend'
@@ -158,7 +193,8 @@ export function FriendsPage() {
         : status === 'sent'
         ? 'Request sent'
         : `@${user.username}`;
-    return `${statusText}${user.location ? ` · ${user.location}` : ''}`;
+    const mutualPart = mutual > 0 ? ` · ${mutual} mutual` : '';
+    return `${statusText}${mutualPart}${user.location ? ` · ${user.location}` : ''}`;
   };
 
   return (
@@ -302,6 +338,8 @@ export function FriendsPage() {
           <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
             {searchQuery.trim()
               ? `No accounts matched "${searchQuery}".`
+              : activeFilter === 'online'
+              ? 'No one is online right now.'
               : activeFilter === 'friends'
               ? 'You have no friends added yet.'
               : activeFilter === 'following'
@@ -402,6 +440,14 @@ export function FriendsPage() {
                         >
                           <MessageSquare size={15} />
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickCall(user, 'video')}
+                          className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                          title="Video Call"
+                        >
+                          <Video size={15} />
+                        </button>
                       </>
                     ) : status === 'incoming' ? (
                       <>
@@ -432,8 +478,24 @@ export function FriendsPage() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => handleQuickCall(user, 'audio')}
+                          className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                          title="Voice Call"
+                        >
+                          <Phone size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleQuickCall(user, 'video')}
+                          className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/50 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                          title="Video Call"
+                        >
+                          <Video size={15} />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => removeFriend(user.id)}
-                          className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                          className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition-colors cursor-pointer"
                           title="Unfriend"
                         >
                           <UserX size={15} />

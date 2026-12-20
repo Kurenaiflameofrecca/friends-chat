@@ -39,14 +39,14 @@ export function isLiveRecapPost(post: Post): boolean {
 }
 
 export function LivePostEmbed({ post }: { post: Post }) {
-  const { setActiveTab } = useAuth();
+  const { openLiveStream } = useAuth();
   const [session, setSession] = useState<LiveStreamSession | null>(() =>
     findMatchingLiveSession(post, getLiveStreams())
   );
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState('');
   const countedPlayRef = useRef(false);
 
-  // Keep session & views synced live across tabs / components
+  // Keep session & views synced live across tabs / cloud updates
   useEffect(() => {
     const sync = () => setSession(findMatchingLiveSession(post, getLiveStreams()));
     sync();
@@ -54,9 +54,11 @@ export function LivePostEmbed({ post }: { post: Post }) {
       if (e.key === 'fc_live_streams') sync();
     };
     window.addEventListener('fc:live-changed', sync);
+    window.addEventListener('fc-cloud-updated', sync);
     window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener('fc:live-changed', sync);
+      window.removeEventListener('fc-cloud-updated', sync);
       window.removeEventListener('storage', handleStorage);
     };
   }, [post]);
@@ -97,7 +99,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
   const viewsCount = session ? Math.max(session.views || 0, session.viewerCount || 0) : 1;
   const isLiveNow = session?.status === 'live';
 
-  // Real inline video player when replay blob exists
+  // Real inline video player when replay URL exists
   if (resolvedVideoUrl && !isAudioOnly) {
     return (
       <div className="relative mt-2 bg-black overflow-hidden">
@@ -109,11 +111,11 @@ export function LivePostEmbed({ post }: { post: Post }) {
           preload="metadata"
           onPlay={handleTrackView}
           className="w-full max-h-[500px] bg-black object-contain"
-          style={{ filter: getFilterCss(session?.filter || 'none') }}
+          style={session?.recordingUrl?.startsWith('/api/media/') ? undefined : { filter: getFilterCss(session?.filter || 'none') }}
         />
 
         {/* Top overlay badges */}
-        <div className="absolute top-3 left-3 right-3 flex items-center justify-between pointer-events-none">
+        <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
           <span
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-white text-[11px] font-extrabold shadow ${
               isLiveNow ? 'bg-red-600 animate-pulse' : 'bg-black/70 backdrop-blur-sm'
@@ -123,10 +125,23 @@ export function LivePostEmbed({ post }: { post: Post }) {
             {isLiveNow ? 'LIVE' : `REPLAY • ${durationLabel}`}
           </span>
 
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-sm text-white text-[11px] font-semibold shadow">
-            <Eye size={12} />
-            {formatViewsCount(viewsCount)}
-          </span>
+          <div className="flex items-center gap-1.5 pointer-events-auto">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-sm text-white text-[11px] font-semibold shadow tabular-nums">
+              <Eye size={12} />
+              {formatViewsCount(viewsCount)}
+            </span>
+            {session?.id && (
+              <button
+                type="button"
+                onClick={() => openLiveStream(session.id)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/70 hover:bg-black/90 backdrop-blur-sm text-white text-[11px] font-semibold shadow cursor-pointer transition-colors"
+                title="Open in Live Theater"
+              >
+                <Play size={11} className="fill-current" />
+                Theater
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -141,7 +156,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
             <Clock size={12} />
             LIVE AUDIO • {durationLabel}
           </span>
-          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 text-white text-[11px] font-semibold">
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 text-white text-[11px] font-semibold tabular-nums">
             <Eye size={12} />
             {formatViewsCount(viewsCount)}
           </span>
@@ -153,17 +168,17 @@ export function LivePostEmbed({ post }: { post: Post }) {
           iconSize={36}
         />
         <p className="text-white font-bold text-sm">{session?.title || `${post.author.name}'s Live Audio`}</p>
-        <audio src={resolvedVideoUrl} controls onPlay={handleTrackView} className="w-full max-w-md" />
+        <audio src={resolvedVideoUrl} controls preload="metadata" onPlay={handleTrackView} className="w-full max-w-md" />
       </div>
     );
   }
 
-  // Rich clickable thumbnail / preview card (for older ended lives without a saved video blob)
+  // Rich clickable thumbnail / preview card
   return (
     <div
       onClick={() => {
         if (session?.id) incrementLiveViews(session.id);
-        setActiveTab('live');
+        openLiveStream(session?.id);
       }}
       className="relative mt-2 aspect-video max-h-[420px] w-full bg-gradient-to-br from-slate-900 via-gray-900 to-rose-950/90 overflow-hidden cursor-pointer group flex items-center justify-center"
     >
@@ -171,6 +186,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
         <img
           src={thumbnail}
           alt={session?.title || 'Live video thumbnail'}
+          referrerPolicy="no-referrer"
           className="absolute inset-0 w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
         />
       )}
@@ -187,7 +203,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
           {isLiveNow ? 'LIVE NOW' : `LIVE REPLAY • ${durationLabel}`}
         </span>
 
-        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-sm text-white text-[11px] font-semibold shadow">
+        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/70 backdrop-blur-sm text-white text-[11px] font-semibold shadow tabular-nums">
           <Eye size={12} />
           {formatViewsCount(viewsCount)}
         </span>
@@ -211,7 +227,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
             {session?.title || `${post.author.name}'s Live Stream`}
           </p>
           <p className="text-gray-200 text-xs mt-0.5 drop-shadow">
-            {isLiveNow ? 'Click to watch live' : 'Click to view replay in Live Video'}
+            {isLiveNow ? 'Click to watch live' : 'Click to watch replay in Live Video'}
           </p>
         </div>
       </div>

@@ -32,12 +32,13 @@ import { ReactionType } from '../types';
 import { ReactionIcon } from '../components/ReactionIcons';
 import { Avatar } from '../components/Avatar';
 import { LiveCameraFilter, getUserSettings } from '../utils/settingsStore';
-import { saveMediaBlob, getMediaObjectUrl } from '../utils/mediaStore';
+import { saveAndUploadMediaBlob, getMediaObjectUrl } from '../utils/mediaStore';
 import {
   LiveReactionEvent,
   LiveStreamSession,
   addLiveComment,
   addLiveReaction,
+  canViewLiveStream,
   createLiveStream,
   deleteLiveStream,
   endLiveStream,
@@ -65,7 +66,15 @@ interface FloatingBurst {
 }
 
 export function LiveVideoPage() {
-  const { currentUser, createPost, setActiveTab } = useAuth();
+  const {
+    currentUser,
+    users,
+    createPost,
+    setActiveTab,
+    watchLiveStreamId,
+    setWatchLiveStreamId,
+    notifyUsersWentLive,
+  } = useAuth();
   const prefs = getUserSettings(currentUser.id);
 
   // Saved streams state (synced across tabs)
@@ -95,6 +104,7 @@ export function LiveVideoPage() {
   const [isSavingReplay, setIsSavingReplay] = useState(false);
   const [replayObjectUrl, setReplayObjectUrl] = useState('');
   const [replayLoading, setReplayLoading] = useState(false);
+  const [sharedReplayFeedId, setSharedReplayFeedId] = useState<string | null>(null);
   const [remoteLiveStream, setRemoteLiveStream] = useState<MediaStream | null>(null);
   const [liveAudioBlocked, setLiveAudioBlocked] = useState(false);
 
@@ -110,10 +120,64 @@ export function LiveVideoPage() {
   const seenReactionIdsRef = useRef<Set<string>>(new Set());
   const chatEndRef = useRef<HTMLDivElement>(null);
 
+  const activeHostStreamIdRef = useRef<string | null>(null);
+  const autoSavePostRef = useRef<boolean>(autoSavePost);
+  const compositeTimerRef = useRef<number | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const audioSourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const compositeStateRef = useRef({
+    filter,
+    mirror,
+    cameraEnabled,
+    sourceType,
+    micEnabled,
+    title,
+    hostName: currentUser.name,
+  });
+  const hostAvatarImgRef = useRef<HTMLImageElement | null>(null);
+
   const hostPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const hostPendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+
+  useEffect(() => {
+    activeHostStreamIdRef.current = activeHostStreamId;
+  }, [activeHostStreamId]);
+
+  useEffect(() => {
+    autoSavePostRef.current = autoSavePost;
+  }, [autoSavePost]);
+
+  useEffect(() => {
+    compositeStateRef.current = {
+      filter,
+      mirror,
+      cameraEnabled,
+      sourceType,
+      micEnabled,
+      title,
+      hostName: currentUser.name,
+    };
+  }, [filter, mirror, cameraEnabled, sourceType, micEnabled, title, currentUser.name]);
+
+  useEffect(() => {
+    if (!currentUser.avatar) {
+      hostAvatarImgRef.current = null;
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => {
+      hostAvatarImgRef.current = img;
+    };
+    img.onerror = () => {
+      hostAvatarImgRef.current = null;
+    };
+    img.src = currentUser.avatar;
+  }, [currentUser.avatar]);
 
   const closeAllHostPeers = useCallback(() => {
     for (const pc of hostPeersRef.current.values()) {
@@ -151,29 +215,59 @@ export function LiveVideoPage() {
     }
   }, []);
 
-  const attachStreamToVideo = useCallback((mediaStream: MediaStream) => {
-    streamRef.current = mediaStream;
-    if (videoRef.current) {
-      videoRef.current.srcObject = mediaStream;
-      void videoRef.current.play().catch(() => {});
+  const connectStreamToAudioMixer = useCallback((mediaStream: MediaStream | null) => {
+    const ctx = audioCtxRef.current;
+    const dest = audioDestRef.current;
+    if (!ctx || !dest) return;
+    if (audioSourceNodeRef.current) {
+      try {
+        audioSourceNodeRef.current.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      audioSourceNodeRef.current = null;
     }
-    // Propagate updated camera/screen video & audio tracks to any watching viewers
-    for (const pc of hostPeersRef.current.values()) {
-      const senders = pc.getSenders();
-      mediaStream.getTracks().forEach((track) => {
-        const matchingSender = senders.find((s) => s.track?.kind === track.kind);
-        if (matchingSender) {
-          void matchingSender.replaceTrack(track).catch(() => {});
-        } else {
-          try {
-            pc.addTrack(track, mediaStream);
-          } catch {
-            // Ignore
-          }
+    if (mediaStream && mediaStream.getAudioTracks().length > 0) {
+      try {
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
         }
-      });
+        const source = ctx.createMediaStreamSource(mediaStream);
+        source.connect(dest);
+        audioSourceNodeRef.current = source;
+      } catch {
+        // Ignore mixer connect error
+      }
     }
   }, []);
+
+  const attachStreamToVideo = useCallback(
+    (mediaStream: MediaStream) => {
+      streamRef.current = mediaStream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = mediaStream;
+        void videoRef.current.play().catch(() => {});
+      }
+      connectStreamToAudioMixer(mediaStream);
+      // Propagate updated camera/screen video & audio tracks to any watching viewers
+      for (const pc of hostPeersRef.current.values()) {
+        const senders = pc.getSenders();
+        mediaStream.getTracks().forEach((track) => {
+          const matchingSender = senders.find((s) => s.track?.kind === track.kind);
+          if (matchingSender) {
+            void matchingSender.replaceTrack(track).catch(() => {});
+          } else {
+            try {
+              pc.addTrack(track, mediaStream);
+            } catch {
+              // Ignore
+            }
+          }
+        });
+      }
+    },
+    [connectStreamToAudioMixer]
+  );
 
   const [isRetryingCamera, setIsRetryingCamera] = useState(false);
 
@@ -402,14 +496,6 @@ export function LiveVideoPage() {
       void startCameraPreview();
     }
     return () => {
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        try {
-          recorderRef.current.stop();
-        } catch {
-          // ignore
-        }
-      }
       stopMediaTracks();
     };
     // Run only when mounting / leaving viewer mode
@@ -467,16 +553,34 @@ export function LiveVideoPage() {
     };
 
     window.addEventListener('fc:live-changed', refresh);
+    window.addEventListener('fc-cloud-updated', refresh);
     window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener('fc:live-changed', refresh);
+      window.removeEventListener('fc-cloud-updated', refresh);
       window.removeEventListener('storage', handleStorage);
     };
   }, [activeHostStreamId, viewingStreamId, spawnFloatingBurst]);
 
+  // Open a specific live broadcast or replay when navigated via Home / Navbar / Notification
+  useEffect(() => {
+    if (!watchLiveStreamId) return;
+    const latest = getLiveStreams();
+    setStreams(latest);
+    if (latest.some((s) => s.id === watchLiveStreamId)) {
+      setActiveHostStreamId(null);
+      incrementLiveViews(watchLiveStreamId);
+      setViewingStreamId(watchLiveStreamId);
+    }
+    setWatchLiveStreamId(null);
+  }, [watchLiveStreamId, setWatchLiveStreamId]);
+
   // Auto-scroll live chat
   const focusedStreamId = activeHostStreamId || viewingStreamId;
   const focusedStream = streams.find((s) => s.id === focusedStreamId) || null;
+  const focusedHostUser = focusedStream ? users.find((u) => u.id === focusedStream.hostId) : undefined;
+  const focusedHostName = focusedHostUser?.name || focusedStream?.hostName || 'Host';
+  const focusedHostAvatar = focusedHostUser?.avatar ?? focusedStream?.hostAvatar ?? '';
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -743,8 +847,22 @@ export function LiveVideoPage() {
     sendRequest();
     let retries = 0;
     const retryInterval = window.setInterval(() => {
-      if (viewerPcRef.current && viewerPcRef.current.iceConnectionState === 'connected') {
+      const pc = viewerPcRef.current;
+      if (
+        pc &&
+        (pc.iceConnectionState === 'connected' ||
+          pc.iceConnectionState === 'completed' ||
+          pc.connectionState === 'connected')
+      ) {
         window.clearInterval(retryInterval);
+        return;
+      }
+      if (
+        pc &&
+        pc.connectionState !== 'failed' &&
+        pc.connectionState !== 'closed' &&
+        pc.iceConnectionState !== 'failed'
+      ) {
         return;
       }
       if (retries >= 5) {
@@ -753,7 +871,7 @@ export function LiveVideoPage() {
       }
       retries += 1;
       sendRequest();
-    }, 3000);
+    }, 3500);
 
     return () => {
       window.clearInterval(retryInterval);
@@ -781,30 +899,191 @@ export function LiveVideoPage() {
     if (viewingStreamId === streamId) setViewingStreamId(null);
   };
 
-  const pickBestRecordingMime = (stream: MediaStream): string => {
-    const hasVideo = stream.getVideoTracks().some((t) => t.readyState === 'live');
+  const pickBestRecordingMime = (hasVideo: boolean): string => {
     const candidates = hasVideo
-      ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4']
+      ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm', 'video/mp4']
       : ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
     if (typeof MediaRecorder === 'undefined') return '';
     return candidates.find((m) => MediaRecorder.isTypeSupported?.(m)) || '';
   };
 
-  const startBroadcastRecording = (stream: MediaStream) => {
+  const cleanupCompositeRecorder = useCallback(() => {
+    if (compositeTimerRef.current !== null) {
+      window.clearInterval(compositeTimerRef.current);
+      compositeTimerRef.current = null;
+    }
+    if (audioSourceNodeRef.current) {
+      try {
+        audioSourceNodeRef.current.disconnect();
+      } catch {
+        // Ignore
+      }
+      audioSourceNodeRef.current = null;
+    }
+    audioDestRef.current = null;
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close();
+      } catch {
+        // Ignore
+      }
+      audioCtxRef.current = null;
+    }
+  }, []);
+
+  const buildCompositeRecordStream = (): MediaStream | null => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 960;
+      canvas.height = 540;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || typeof canvas.captureStream !== 'function') {
+        return streamRef.current;
+      }
+
+      const drawFrame = () => {
+        const st = compositeStateRef.current;
+        const v = videoRef.current;
+        const w = canvas.width;
+        const h = canvas.height;
+        const hasVideoReady = Boolean(
+          st.cameraEnabled &&
+            st.sourceType !== 'audio' &&
+            v &&
+            v.readyState >= 2 &&
+            v.videoWidth > 0 &&
+            v.videoHeight > 0
+        );
+
+        ctx.save();
+        ctx.filter = 'none';
+        ctx.fillStyle = '#090d16';
+        ctx.fillRect(0, 0, w, h);
+
+        if (hasVideoReady && v) {
+          const vw = v.videoWidth;
+          const vh = v.videoHeight;
+          const scale =
+            st.sourceType === 'screen'
+              ? Math.min(w / vw, h / vh)
+              : Math.max(w / vw, h / vh);
+          const dw = vw * scale;
+          const dh = vh * scale;
+          const dx = (w - dw) / 2;
+          const dy = (h - dh) / 2;
+
+          ctx.filter = getFilterCss(st.filter);
+          if (st.mirror && st.sourceType === 'camera') {
+            ctx.translate(w, 0);
+            ctx.scale(-1, 1);
+          }
+          ctx.drawImage(v, dx, dy, dw, dh);
+        } else {
+          const grad = ctx.createLinearGradient(0, 0, w, h);
+          grad.addColorStop(0, '#0f172a');
+          grad.addColorStop(0.55, '#111827');
+          grad.addColorStop(1, '#3b0764');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, w, h);
+
+          const cx = w / 2;
+          const cy = h / 2 - 22;
+          const r = 64;
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, r + 6, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.32)';
+          ctx.fill();
+
+          const avatarImg = hostAvatarImgRef.current;
+          if (avatarImg && avatarImg.complete && avatarImg.naturalWidth > 0) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.drawImage(avatarImg, cx - r, cy - r, r * 2, r * 2);
+            ctx.restore();
+          } else {
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.fillStyle = '#2563eb';
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 44px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText((st.hostName || 'F').charAt(0).toUpperCase(), cx, cy);
+          }
+
+          ctx.fillStyle = '#ffffff';
+          ctx.font = 'bold 24px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(st.title || `${st.hostName}'s Live`, cx, cy + r + 38);
+
+          ctx.fillStyle = '#cbd5e1';
+          ctx.font = '600 15px sans-serif';
+          ctx.fillText(
+            st.sourceType === 'audio' ? 'Studio Audio Broadcast' : `${st.hostName} · Camera Off`,
+            cx,
+            cy + r + 66
+          );
+        }
+        ctx.restore();
+      };
+
+      drawFrame();
+      compositeTimerRef.current = window.setInterval(drawFrame, 42);
+      const canvasStream = canvas.captureStream(24);
+      const combined = new MediaStream();
+      canvasStream.getVideoTracks().forEach((t) => combined.addTrack(t));
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        const audioCtx = new AudioCtx();
+        const dest = audioCtx.createMediaStreamDestination();
+        // Keep a silent anchor oscillator so the audio track stays active even if mic toggles
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        gain.gain.value = 0;
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start();
+
+        audioCtxRef.current = audioCtx;
+        audioDestRef.current = dest;
+        connectStreamToAudioMixer(streamRef.current);
+        dest.stream.getAudioTracks().forEach((t) => combined.addTrack(t));
+      } else if (streamRef.current) {
+        streamRef.current.getAudioTracks().forEach((t) => combined.addTrack(t));
+      }
+
+      return combined;
+    } catch {
+      cleanupCompositeRecorder();
+      return streamRef.current;
+    }
+  };
+
+  const startBroadcastRecording = () => {
     recordedChunksRef.current = [];
     if (typeof MediaRecorder === 'undefined') return;
-    if (stream.getTracks().length === 0) return;
+
+    cleanupCompositeRecorder();
+    const recordStream = buildCompositeRecordStream();
+    if (!recordStream || recordStream.getTracks().length === 0) return;
 
     try {
-      const mimeType = pickBestRecordingMime(stream);
-      const recorder = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
+      const hasVideo = recordStream.getVideoTracks().length > 0;
+      const mimeType = pickBestRecordingMime(hasVideo);
+      const options: MediaRecorderOptions = mimeType
+        ? { mimeType, videoBitsPerSecond: 1_100_000, audioBitsPerSecond: 96_000 }
+        : { videoBitsPerSecond: 1_100_000, audioBitsPerSecond: 96_000 };
+      const recorder = new MediaRecorder(recordStream, options);
 
       recordedMimeRef.current =
-        recorder.mimeType ||
-        mimeType ||
-        (stream.getVideoTracks().length > 0 ? 'video/webm' : 'audio/webm');
+        recorder.mimeType || mimeType || (hasVideo ? 'video/webm' : 'audio/webm');
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -816,50 +1095,63 @@ export function LiveVideoPage() {
       recorderRef.current = recorder;
       setIsRecording(true);
     } catch {
+      cleanupCompositeRecorder();
       recorderRef.current = null;
       setIsRecording(false);
     }
   };
 
-  const stopAndSaveRecording = async (streamId: string): Promise<{ url?: string; mime?: string }> => {
-    const recorder = recorderRef.current;
-    recorderRef.current = null;
-    setIsRecording(false);
+  const stopAndSaveRecording = useCallback(
+    async (streamId: string): Promise<{ url?: string; mime?: string }> => {
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      setIsRecording(false);
 
-    if (!recorder || recorder.state === 'inactive') {
-      if (recordedChunksRef.current.length === 0) return {};
-    } else {
-      await new Promise<void>((resolve) => {
-        const done = () => resolve();
-        recorder.addEventListener('stop', done, { once: true });
-        try {
-          recorder.stop();
-        } catch {
-          resolve();
-        }
-        window.setTimeout(resolve, 1500);
-      });
-    }
+      if (!recorder || recorder.state === 'inactive') {
+        cleanupCompositeRecorder();
+        if (recordedChunksRef.current.length === 0) return {};
+      } else {
+        await new Promise<void>((resolve) => {
+          const done = () => resolve();
+          recorder.addEventListener('stop', done, { once: true });
+          try {
+            if (recorder.state === 'recording') {
+              recorder.requestData();
+            }
+          } catch {
+            // Ignore requestData errors
+          }
+          try {
+            recorder.stop();
+          } catch {
+            resolve();
+          }
+          window.setTimeout(resolve, 1800);
+        });
+        cleanupCompositeRecorder();
+      }
 
-    const chunks = recordedChunksRef.current;
-    recordedChunksRef.current = [];
-    if (chunks.length === 0) return {};
+      const chunks = recordedChunksRef.current;
+      recordedChunksRef.current = [];
+      if (chunks.length === 0) return {};
 
-    try {
-      const mime = recordedMimeRef.current || 'video/webm';
-      const blob = new Blob(chunks, { type: mime });
-      if (blob.size < 100) return {};
-      const idbUrl = await saveMediaBlob(blob, `live_replay_${streamId}`);
-      return { url: idbUrl, mime };
-    } catch (err) {
-      console.error('Failed to save live replay', err);
-      return {};
-    }
-  };
+      try {
+        const mime = recordedMimeRef.current || 'video/webm';
+        const blob = new Blob(chunks, { type: mime });
+        if (blob.size < 100) return {};
+        const saved = await saveAndUploadMediaBlob(blob, `live_replay_${streamId}`);
+        return saved.url ? { url: saved.url, mime: saved.mime } : {};
+      } catch (err) {
+        console.error('Failed to save live replay', err);
+        return {};
+      }
+    },
+    [cleanupCompositeRecorder]
+  );
 
   const thumbnailRef = useRef<string>('');
 
-  const captureVideoThumbnail = (): string => {
+  const captureVideoThumbnail = useCallback((): string => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return '';
     try {
@@ -870,7 +1162,7 @@ export function LiveVideoPage() {
       canvas.height = targetH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return '';
-      if (mirror && sourceType === 'camera') {
+      if (compositeStateRef.current.mirror && compositeStateRef.current.sourceType === 'camera') {
         ctx.translate(targetW, 0);
         ctx.scale(-1, 1);
       }
@@ -879,7 +1171,42 @@ export function LiveVideoPage() {
     } catch {
       return '';
     }
-  };
+  }, []);
+
+  // Auto-finalize if the host switches tabs away from LiveVideoPage while still broadcasting
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
+      const pendingHostId = activeHostStreamIdRef.current;
+      if (pendingHostId) {
+        const elapsed = Math.max(1, Math.floor((Date.now() - liveStartRef.current) / 1000));
+        const finalThumb = thumbnailRef.current || captureVideoThumbnail() || undefined;
+        void stopAndSaveRecording(pendingHostId).then((saved) => {
+          const ended = endLiveStream(pendingHostId, elapsed, saved.url, saved.mime, finalThumb);
+          if (autoSavePostRef.current && ended) {
+            createPost(
+              `🔴 Went live: "${ended.title}" (${formatLiveDuration(elapsed)} • ${formatViewsCount(ended.views || ended.viewerCount)})${ended.description ? `\n${ended.description}` : ''}`,
+              finalThumb,
+              ended.audience,
+              { liveStreamId: ended.id, videoUrl: saved.url }
+            );
+          }
+        });
+      } else if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // Ignore
+        }
+        cleanupCompositeRecorder();
+      }
+    };
+    // Run only on unmount
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleGoLive = () => {
     const initialThumb = captureVideoThumbnail();
@@ -899,15 +1226,21 @@ export function LiveVideoPage() {
       thumbnailUrl: initialThumb || undefined,
     });
     setActiveHostStreamId(created.id);
+    activeHostStreamIdRef.current = created.id;
     setViewingStreamId(null);
     setLiveSeconds(0);
     liveStartRef.current = Date.now();
-    if (streamRef.current) {
-      startBroadcastRecording(streamRef.current);
+    if (prefs.liveNotifyFriends) {
+      notifyUsersWentLive(created.id, created.title, audience);
     }
+    startBroadcastRecording();
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
     timerRef.current = window.setInterval(() => {
       setLiveSeconds(Math.floor((Date.now() - liveStartRef.current) / 1000));
+      if (!thumbnailRef.current) {
+        const snap = captureVideoThumbnail();
+        if (snap) thumbnailRef.current = snap;
+      }
     }, 500);
   };
 
@@ -920,6 +1253,7 @@ export function LiveVideoPage() {
     }
     const elapsed = Math.max(1, Math.floor((Date.now() - liveStartRef.current) / 1000));
     const endingId = activeHostStreamId;
+    activeHostStreamIdRef.current = null;
     if (endingId) {
       setIsSavingReplay(true);
       const finalThumb = thumbnailRef.current || captureVideoThumbnail() || undefined;
@@ -938,6 +1272,19 @@ export function LiveVideoPage() {
     }
     setActiveHostStreamId(null);
     setLiveSeconds(0);
+  };
+
+  const handleShareReplayToFeed = (stream: LiveStreamSession) => {
+    createPost(
+      `🔴 Watch live replay: "${stream.title}" (${formatLiveDuration(stream.durationSec || 0)} • ${formatViewsCount(Math.max(stream.views || 0, stream.viewerCount || 0))})${stream.description ? `\n${stream.description}` : ''}`,
+      stream.thumbnailUrl,
+      stream.audience,
+      { liveStreamId: stream.id, videoUrl: stream.recordingUrl }
+    );
+    setSharedReplayFeedId(stream.id);
+    window.setTimeout(() => {
+      setSharedReplayFeedId((cur) => (cur === stream.id ? null : cur));
+    }, 2500);
   };
 
   const handleSendComment = (e: React.FormEvent) => {
@@ -969,13 +1316,66 @@ export function LiveVideoPage() {
     addLiveReaction(focusedStreamId, ev);
   };
 
-  const activeOthersLive = streams.filter((s) => s.status === 'live' && s.id !== activeHostStreamId);
-  const pastStreams = streams.filter((s) => s.status === 'ended').slice(0, 24);
+  const activeOthersLive = streams.filter(
+    (s) => s.status === 'live' && s.id !== activeHostStreamId && canViewLiveStream(s, currentUser)
+  );
+  const pastStreams = streams
+    .filter((s) => s.status === 'ended' && canViewLiveStream(s, currentUser))
+    .slice(0, 24);
   const isHostingLive = Boolean(activeHostStreamId);
   const isViewingLive = Boolean(viewingStreamId && focusedStream);
   const isViewingReplay = Boolean(isViewingLive && focusedStream?.status === 'ended');
   const stageFilter = isViewingLive ? focusedStream?.filter || 'none' : filter;
   const focusedViews = Math.max(focusedStream?.views || 0, focusedStream?.viewerCount || 0);
+
+  const liveNowSection = activeOthersLive.length > 0 && (
+    <section className="space-y-3">
+      <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
+        <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
+        Happening Live Now ({activeOthersLive.length})
+      </h3>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        {activeOthersLive.map((s) => {
+          const hostUser = users.find((u) => u.id === s.hostId);
+          const hostName = hostUser?.name || s.hostName;
+          const hostAvatar = hostUser?.avatar ?? s.hostAvatar;
+          return (
+            <div
+              key={s.id}
+              onClick={() => handleOpenStream(s.id)}
+              className="group bg-white dark:bg-gray-900 rounded-2xl border border-red-200 dark:border-red-900/60 overflow-hidden shadow-sm hover:shadow-md transition-all cursor-pointer"
+            >
+              <div className="relative h-36 bg-gradient-to-br from-slate-900 to-rose-950 flex items-center justify-center overflow-hidden">
+                {s.thumbnailUrl ? (
+                  <>
+                    <img src={s.thumbnailUrl} alt={s.title} className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform" />
+                    <div className="absolute inset-0 bg-black/25" />
+                  </>
+                ) : (
+                  <Avatar src={hostAvatar} alt={hostName} className="w-16 h-16 rounded-full ring-4 ring-red-500 shadow-lg group-hover:scale-105 transition-transform" iconSize={30} />
+                )}
+                <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold uppercase animate-pulse">
+                  LIVE
+                </span>
+                <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/60 text-white text-[10px] font-semibold inline-flex items-center gap-1">
+                  <Eye size={10} /> {Math.max(s.views || 0, s.viewerCount || 1)}
+                </span>
+                <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/60 text-white text-[11px] font-bold inline-flex items-center gap-1">
+                  <Play size={11} className="fill-current" /> Watch Live
+                </span>
+              </div>
+              <div className="p-3.5">
+                <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
+                <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                  {hostName} • {formatViewsCount(Math.max(s.views || 0, s.viewerCount || 1))} • {s.comments.length} comments
+                </p>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
 
   return (
     <div className="max-w-6xl mx-auto py-5 px-4 pb-16 space-y-6">
@@ -1013,9 +1413,9 @@ export function LiveVideoPage() {
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
               {isViewingReplay
-                ? `Live replay by ${focusedStream?.hostName} • ${formatViewsCount(focusedViews)} • ${formatLiveDuration(focusedStream?.durationSec || 0)}`
+                ? `Live replay by ${focusedHostName} • ${formatViewsCount(focusedViews)} • ${formatLiveDuration(focusedStream?.durationSec || 0)}`
                 : isViewingLive
-                ? `Watching ${focusedStream?.hostName} • ${formatViewsCount(focusedViews)}`
+                ? `Watching ${focusedHostName} • ${formatViewsCount(focusedViews)}`
                 : 'Go live to show friends what you are doing right now — all broadcasts save as replays with views.'}
             </p>
           </div>
@@ -1031,6 +1431,9 @@ export function LiveVideoPage() {
         </button>
       </div>
 
+      {/* Show active live broadcasts immediately at the top when browsing */}
+      {!isHostingLive && !isViewingLive && liveNowSection}
+
       {/* Main Broadcast / Viewer Stage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Video Theater */}
@@ -1041,15 +1444,15 @@ export function LiveVideoPage() {
                 focusedStream?.recordingMime?.startsWith('audio/') ? (
                   <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-gray-950 to-indigo-950/70 p-6 text-center gap-4">
                     <Avatar
-                      src={focusedStream.hostAvatar}
-                      alt={focusedStream.hostName}
+                      src={focusedHostAvatar}
+                      alt={focusedHostName}
                       className="w-24 h-24 rounded-full ring-4 ring-blue-500/60 shadow-2xl"
                       iconSize={44}
                     />
                     <div>
                       <p className="text-white font-bold text-lg">{focusedStream.title}</p>
                       <p className="text-gray-300 text-xs mt-0.5">
-                        Audio replay by {focusedStream.hostName} • {formatViewsCount(focusedViews)}
+                        Audio replay by {focusedHostName} • {formatViewsCount(focusedViews)}
                       </p>
                     </div>
                     <audio src={replayObjectUrl} controls autoPlay className="w-full max-w-md" />
@@ -1057,11 +1460,17 @@ export function LiveVideoPage() {
                 ) : (
                   <video
                     src={replayObjectUrl}
+                    poster={focusedStream?.thumbnailUrl || undefined}
                     controls
                     playsInline
                     autoPlay
+                    preload="metadata"
                     className="w-full h-full object-contain bg-black"
-                    style={{ filter: getFilterCss(stageFilter) }}
+                    style={
+                      focusedStream?.recordingUrl?.startsWith('/api/media/')
+                        ? undefined
+                        : { filter: getFilterCss(stageFilter) }
+                    }
                   />
                 )
               ) : isViewingReplay && replayLoading ? (
@@ -1086,14 +1495,14 @@ export function LiveVideoPage() {
                       <div className="relative mb-4">
                         {!isViewingReplay && <span className="absolute -inset-2 rounded-full bg-red-500/30 animate-ping" />}
                         <Avatar
-                          src={focusedStream?.hostAvatar}
-                          alt={focusedStream?.hostName}
+                          src={focusedHostAvatar}
+                          alt={focusedHostName}
                           className={`relative w-24 h-24 rounded-full ring-4 ${isViewingReplay ? 'ring-gray-500' : 'ring-red-500'} shadow-2xl`}
                           iconSize={44}
                         />
                       </div>
                       <p className="text-white font-bold text-lg">
-                        {isViewingReplay ? `${focusedStream?.hostName}'s Live Ended` : `${focusedStream?.hostName} is Live!`}
+                        {isViewingReplay ? `${focusedHostName}'s Live Ended` : `${focusedHostName} is Live!`}
                       </p>
                       <p className="text-gray-300 text-xs mt-1 max-w-md">
                         {isViewingReplay
@@ -1221,6 +1630,21 @@ export function LiveVideoPage() {
               </div>
 
               <div className="flex items-center gap-2 pointer-events-auto">
+                {isViewingReplay && focusedStream && (
+                  <button
+                    type="button"
+                    onClick={() => handleShareReplayToFeed(focusedStream)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full backdrop-blur-sm text-white text-[11px] font-semibold cursor-pointer ${
+                      sharedReplayFeedId === focusedStream.id
+                        ? 'bg-emerald-600'
+                        : 'bg-black/65 hover:bg-black/80'
+                    }`}
+                    title="Share Replay to News Feed"
+                  >
+                    <Send size={11} />
+                    {sharedReplayFeedId === focusedStream.id ? 'Shared!' : 'Share'}
+                  </button>
+                )}
                 {isViewingReplay && replayObjectUrl && (
                   <a
                     href={replayObjectUrl}
@@ -1525,50 +1949,8 @@ export function LiveVideoPage() {
         </div>
       </div>
 
-      {/* Live Now From Other Users / Tabs */}
-      {activeOthersLive.length > 0 && (
-        <section className="space-y-3">
-          <h3 className="text-base font-bold text-gray-900 dark:text-white flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-pulse" />
-            Happening Live Now ({activeOthersLive.length})
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {activeOthersLive.map((s) => (
-              <div
-                key={s.id}
-                onClick={() => handleOpenStream(s.id)}
-                className="group bg-white dark:bg-gray-900 rounded-2xl border border-red-200 dark:border-red-900/60 overflow-hidden shadow-sm hover:shadow-md transition-all cursor-pointer"
-              >
-                <div className="relative h-36 bg-gradient-to-br from-slate-900 to-rose-950 flex items-center justify-center overflow-hidden">
-                  {s.thumbnailUrl ? (
-                    <>
-                      <img src={s.thumbnailUrl} alt={s.title} className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform" />
-                      <div className="absolute inset-0 bg-black/25" />
-                    </>
-                  ) : (
-                    <Avatar src={s.hostAvatar} alt={s.hostName} className="w-16 h-16 rounded-full ring-4 ring-red-500 shadow-lg group-hover:scale-105 transition-transform" iconSize={30} />
-                  )}
-                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold uppercase animate-pulse">
-                    LIVE
-                  </span>
-                  <span className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-black/60 text-white text-[10px] font-semibold inline-flex items-center gap-1">
-                    <Eye size={10} /> {Math.max(s.views || 0, s.viewerCount || 1)}
-                  </span>
-                  <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/60 text-white text-[11px] font-bold inline-flex items-center gap-1">
-                    <Play size={11} className="fill-current" /> Watch Live
-                  </span>
-                </div>
-                <div className="p-3.5">
-                  <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                    {s.hostName} • {formatViewsCount(Math.max(s.views || 0, s.viewerCount || 1))} • {s.comments.length} comments
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      {/* Live Now From Other Users (also shown below theater when switching between streams) */}
+      {(isHostingLive || isViewingLive) && liveNowSection}
 
       {/* Past / Ended Live Replays */}
       {pastStreams.length > 0 && (
@@ -1580,6 +1962,9 @@ export function LiveVideoPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {pastStreams.map((s) => {
               const views = Math.max(s.views || 0, s.viewerCount || 0);
+              const hostUser = users.find((u) => u.id === s.hostId);
+              const hostName = hostUser?.name || s.hostName;
+              const hostAvatar = hostUser?.avatar ?? s.hostAvatar;
               return (
                 <div
                   key={s.id}
@@ -1589,13 +1974,18 @@ export function LiveVideoPage() {
                   <div className="relative h-36 bg-gradient-to-br from-slate-800 via-gray-900 to-indigo-950 flex items-center justify-center overflow-hidden">
                     {s.thumbnailUrl ? (
                       <>
-                        <img src={s.thumbnailUrl} alt={s.title} className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform" />
+                        <img
+                          src={s.thumbnailUrl}
+                          alt={s.title}
+                          referrerPolicy="no-referrer"
+                          className="absolute inset-0 w-full h-full object-cover opacity-85 group-hover:scale-105 transition-transform"
+                        />
                         <div className="absolute inset-0 bg-black/25" />
                       </>
                     ) : (
                       <Avatar
-                        src={s.hostAvatar}
-                        alt={s.hostName}
+                        src={hostAvatar}
+                        alt={hostName}
                         className="w-16 h-16 rounded-full ring-2 ring-white/40 shadow-lg group-hover:scale-105 transition-transform"
                         iconSize={30}
                       />
@@ -1617,7 +2007,7 @@ export function LiveVideoPage() {
                     <div className="min-w-0 flex-1">
                       <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
                       <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                        {s.hostName} • {formatViewsCount(views)}
+                        {hostName} • {formatViewsCount(views)}
                       </p>
                       <p className="text-[10px] text-gray-400 flex items-center gap-1.5 mt-0.5">
                         {s.audience === 'public' ? <Globe size={10} /> : s.audience === 'friends' ? <Users size={10} /> : <Lock size={10} />}

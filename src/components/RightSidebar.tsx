@@ -15,7 +15,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCall } from '../context/CallContext';
 import { Avatar } from './Avatar';
 import { db } from '../services/db';
-import { getActiveLiveStreams } from '../utils/liveStore';
+import { canViewLiveStream, useLiveStreams } from '../utils/liveStore';
 
 export function RightSidebar() {
   const {
@@ -28,6 +28,7 @@ export function RightSidebar() {
     setActiveTab,
     setActiveConversationId,
     setSelectedProfileUser,
+    openLiveStream,
   } = useAuth();
   const { startCall } = useCall();
 
@@ -49,7 +50,11 @@ export function RightSidebar() {
       .slice(0, 4);
   }, [users, currentUser.id, currentUser.friends]);
 
-  const activeLives = getActiveLiveStreams();
+  const liveStreams = useLiveStreams();
+  const activeLives = useMemo(
+    () => liveStreams.filter((s) => s.status === 'live' && canViewLiveStream(s, currentUser)),
+    [liveStreams, currentUser]
+  );
   const upcomingEvent = useMemo(() => {
     void eventsVersion;
     return db.getEvents()[0] || null;
@@ -108,32 +113,39 @@ export function RightSidebar() {
     <aside className="w-72 p-3 hidden xl:block sticky top-14 h-[calc(100vh-3.5rem)] overflow-y-auto space-y-4 no-scrollbar">
       {/* Live Now or Upcoming Event Spotlight */}
       {activeLives.length > 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3 space-y-2 shadow-2xs">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-rose-200/80 dark:border-rose-900/60 p-3 space-y-2 shadow-2xs">
           <div className="flex items-center justify-between">
             <h4 className="text-xs font-bold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
-              <Radio size={13} />
+              <Radio size={13} className="animate-pulse" />
               Live Now ({activeLives.length})
             </h4>
             <button
               type="button"
-              onClick={() => setActiveTab('live')}
+              onClick={() => openLiveStream(activeLives[0].id)}
               className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
             >
               Watch
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveTab('live')}
-            className="w-full text-left p-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
-          >
-            <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-              {activeLives[0].title || `${activeLives[0].hostName} is Live`}
-            </p>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {activeLives[0].hostName}
-            </p>
-          </button>
+          {activeLives.slice(0, 2).map((live) => {
+            const host = users.find((u) => u.id === live.hostId);
+            const hostName = host?.name || live.hostName;
+            return (
+              <button
+                key={live.id}
+                type="button"
+                onClick={() => openLiveStream(live.id)}
+                className="w-full text-left p-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+              >
+                <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  {live.title || `${hostName} is Live`}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {hostName} · {Math.max(live.views || 0, live.viewerCount || 1)} watching
+                </p>
+              </button>
+            );
+          })}
         </div>
       ) : upcomingEvent ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3 space-y-2.5 shadow-2xs">

@@ -4,6 +4,7 @@ import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { RightSidebar } from './components/RightSidebar';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { MobileHubDrawer } from './components/MobileHubDrawer';
 import { HomeFeed } from './pages/HomeFeed';
 import { FriendsPage } from './pages/FriendsPage';
 import { MessengerPage } from './pages/MessengerPage';
@@ -19,7 +20,7 @@ import { EventsPage } from './pages/EventsPage';
 import { SavedPostsPage } from './pages/SavedPostsPage';
 import { LiveVideoPage } from './pages/LiveVideoPage';
 import { BetaAIPage } from './pages/BetaAIPage';
-import { CreatePostModal } from './components/CreatePostModal';
+import { CreatePostModal, CreatePostMode } from './components/CreatePostModal';
 import { SearchModal } from './components/SearchModal';
 import { AuthModal } from './components/AuthModal';
 import { MessageToast } from './components/MessageToast';
@@ -30,7 +31,14 @@ import { OfflineIndicator } from './components/PWAInstallButton';
 function MainApp() {
   const { activeTab } = useAuth();
   const [isCreatePostOpen, setIsCreatePostOpen] = useState(false);
+  const [createPostMode, setCreatePostMode] = useState<CreatePostMode>('default');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+
+  const openCreatePost = (mode: CreatePostMode = 'default') => {
+    setCreatePostMode(mode);
+    setIsCreatePostOpen(true);
+  };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -45,7 +53,10 @@ function MainApp() {
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
-      <Navbar onOpenSearch={() => setIsSearchOpen(true)} />
+      <Navbar
+        onOpenSearch={() => setIsSearchOpen(true)}
+        onOpenMenu={() => setIsMobileMenuOpen(true)}
+      />
 
       <div className="flex justify-between max-w-[1600px] mx-auto">
         <Sidebar />
@@ -55,7 +66,7 @@ function MainApp() {
             activeTab === 'beta-ai' ? 'pb-14 md:pb-0' : 'pb-16 md:pb-6'
           }`}
         >
-          {activeTab === 'home' && <HomeFeed onOpenCreatePost={() => setIsCreatePostOpen(true)} />}
+          {activeTab === 'home' && <HomeFeed onOpenCreatePost={openCreatePost} />}
           {activeTab === 'friends' && <FriendsPage />}
           {activeTab === 'messenger' && <MessengerPage />}
           {activeTab === 'notifications' && <NotificationsPage />}
@@ -75,8 +86,17 @@ function MainApp() {
         {activeTab !== 'beta-ai' && <RightSidebar />}
       </div>
 
-      <MobileBottomNav onOpenCreatePost={() => setIsCreatePostOpen(true)} />
-      <CreatePostModal isOpen={isCreatePostOpen} onClose={() => setIsCreatePostOpen(false)} />
+      <MobileBottomNav
+        onOpenCreatePost={() => openCreatePost('default')}
+        onOpenMenu={() => setIsMobileMenuOpen(true)}
+        isMenuOpen={isMobileMenuOpen}
+      />
+      <MobileHubDrawer isOpen={isMobileMenuOpen} onClose={() => setIsMobileMenuOpen(false)} />
+      <CreatePostModal
+        isOpen={isCreatePostOpen}
+        initialMode={createPostMode}
+        onClose={() => setIsCreatePostOpen(false)}
+      />
       <SearchModal isOpen={isSearchOpen} onClose={() => setIsSearchOpen(false)} />
       <MessageToast />
       <CallModal />

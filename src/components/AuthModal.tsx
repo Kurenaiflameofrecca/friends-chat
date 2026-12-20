@@ -13,6 +13,9 @@ import {
   MoreVertical,
   Trash2,
   RotateCcw,
+  MessageCircle,
+  Radio,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
@@ -177,7 +180,7 @@ export function AuthModal() {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-gradient-to-br from-slate-100 via-blue-50/40 to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 flex items-center justify-center p-4 overflow-y-auto">
       <div className="w-full max-w-4xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-center my-auto">
         {/* Left Brand Story (Desktop) */}
         <div className="hidden lg:block lg:col-span-6 space-y-5 pr-4">
@@ -195,18 +198,24 @@ export function AuthModal() {
           <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-md">
             Create posts with custom themes and polls, hop onto voice or video calls with live whiteboard sharing, and explore community groups and events.
           </p>
-          <div className="space-y-2.5 pt-2 text-xs text-slate-600 dark:text-slate-300">
-            <div className="flex items-center gap-2.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
-              <span>Real-time messaging with reactions, voice notes, and calls</span>
+          <div className="space-y-3 pt-2 text-xs text-slate-700 dark:text-slate-300">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <MessageCircle size={16} />
+              </div>
+              <span className="font-medium">Real-time messaging with reactions, voice notes, and calls</span>
             </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
-              <span>Interactive community polls, stories, reels, and live video</span>
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <Radio size={16} />
+              </div>
+              <span className="font-medium">Interactive polls, stories, reels, and live community broadcasts</span>
             </div>
-            <div className="flex items-center gap-2.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
-              <span>Marketplace, events RSVP, groups, and instant friend search</span>
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Users size={16} />
+              </div>
+              <span className="font-medium">Marketplace, events RSVP, groups, pages, and instant search</span>
             </div>
           </div>
         </div>
@@ -235,7 +244,7 @@ export function AuthModal() {
           </div>
 
         {error && (
-          <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 p-3.5 rounded-xl text-xs font-semibold space-y-2">
+          <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 p-3.5 rounded-xl text-xs font-semibold space-y-2">
             <p>{error}</p>
           </div>
         )}
@@ -247,7 +256,7 @@ export function AuthModal() {
               {looksLikePhone ? (
                 <Phone size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
               ) : (
-                <Mail size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${looksLikeEmail ? 'text-blue-500' : 'text-gray-400'}`} />
+                <Mail size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${looksLikeEmail ? 'text-blue-500' : 'text-slate-400'}`} />
               )}
               <input
                 type="text"
@@ -258,7 +267,7 @@ export function AuthModal() {
                   setError('');
                 }}
                 autoComplete="username"
-                className="w-full bg-gray-50 dark:bg-gray-800 pl-10 pr-4 py-3 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600"
+                className="w-full bg-slate-50 dark:bg-slate-800 pl-10 pr-4 py-3 rounded-xl text-sm text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
               />
             </div>
 
@@ -274,13 +283,13 @@ export function AuthModal() {
                     setError('');
                   }}
                   autoComplete="current-password"
-                  className="w-full bg-gray-50 dark:bg-gray-800 px-4 pr-20 py-3 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600"
+                  className="w-full bg-slate-50 dark:bg-slate-800 px-4 pr-20 py-3 rounded-xl text-sm text-slate-900 dark:text-white border border-slate-300 dark:border-slate-700 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-gray-500 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-gray-200/70 dark:hover:bg-gray-700/70 transition-colors cursor-pointer"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors cursor-pointer"
                 >
                   {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                   <span>{showPassword ? 'Hide' : 'Show'}</span>

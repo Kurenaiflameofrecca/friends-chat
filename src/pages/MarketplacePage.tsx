@@ -145,8 +145,12 @@ export function MarketplacePage() {
         refreshItems();
       }
     };
+    window.addEventListener('fc-cloud-updated', refreshItems);
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('fc-cloud-updated', refreshItems);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, [refreshItems]);
 
   useEffect(() => {
@@ -587,6 +591,7 @@ export function MarketplacePage() {
                     <img
                       src={item.imageUrl}
                       alt={item.title}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
 
@@ -730,6 +735,7 @@ export function MarketplacePage() {
               <img
                 src={viewingItem.imageUrl}
                 alt={viewingItem.title}
+                referrerPolicy="no-referrer"
                 className="w-full h-full max-h-[540px] object-contain"
               />
               {viewingItem.status === 'sold' && (
@@ -937,6 +943,7 @@ export function MarketplacePage() {
                 <img
                   src={messagingItem.imageUrl}
                   alt={messagingItem.title}
+                  referrerPolicy="no-referrer"
                   className="w-12 h-12 rounded-lg object-cover shrink-0 bg-slate-200 dark:bg-slate-700"
                 />
                 <div className="min-w-0 flex-1">

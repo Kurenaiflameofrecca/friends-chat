@@ -583,7 +583,25 @@ function getStorage<T>(key: string, initial: T): T {
   }
 }
 
-function pushCloudStore() {
+const CLOUD_SYNC_KEYS = [
+  'messages',
+  'conversations',
+  'posts',
+  'comments',
+  'notifications',
+  'stories',
+  'reels',
+  'groups',
+  'pages',
+  'events',
+  'marketplace',
+  'reports',
+  'deleted_items',
+];
+
+let cloudPushTimer: number | null = null;
+
+function pushCloudStoreNow() {
   try {
     const payload = {
       messages: getStorage('messages', INITIAL_MESSAGES),
@@ -591,6 +609,14 @@ function pushCloudStore() {
       posts: getStorage('posts', INITIAL_POSTS),
       comments: getStorage('comments', INITIAL_COMMENTS),
       notifications: getStorage('notifications', INITIAL_NOTIFICATIONS),
+      stories: getStorage('stories', INITIAL_STORIES),
+      reels: getStorage('reels', INITIAL_REELS),
+      groups: getStorage('groups', INITIAL_GROUPS),
+      pages: getStorage('pages', INITIAL_PAGES),
+      events: getStorage('events', INITIAL_EVENTS),
+      marketplace: getStorage('marketplace', INITIAL_MARKETPLACE),
+      reports: getStorage('reports', INITIAL_REPORTS),
+      deletedItemIds: getStorage<string[]>('deleted_items', []),
     };
     void fetch('/api/cloud/save', {
       method: 'POST',
@@ -602,11 +628,36 @@ function pushCloudStore() {
   }
 }
 
+function pushCloudStore() {
+  if (cloudPushTimer !== null) {
+    window.clearTimeout(cloudPushTimer);
+  }
+  cloudPushTimer = window.setTimeout(() => {
+    cloudPushTimer = null;
+    pushCloudStoreNow();
+  }, 50);
+}
+
+function recordDeletedItemIds(ids: string[]) {
+  const valid = ids.filter((id) => typeof id === 'string' && id.trim().length > 0);
+  if (valid.length === 0) return;
+  const current = getStorage<string[]>('deleted_items', []);
+  const merged = Array.from(new Set([...current, ...valid])).slice(-600);
+  setStorage('deleted_items', merged, true);
+  for (const itemId of valid) {
+    void fetch('/api/cloud/delete-item', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId }),
+    }).catch(() => {});
+  }
+}
+
 function setStorage<T>(key: string, data: T, pushToCloud = true): boolean {
   try {
     localStorage.setItem(`fc_${key}`, JSON.stringify(data));
     getDbChannel()?.postMessage({ type: 'db-updated', key: `fc_${key}`, at: Date.now() });
-    if (pushToCloud && ['messages', 'conversations', 'posts', 'comments', 'notifications'].includes(key)) {
+    if (pushToCloud && CLOUD_SYNC_KEYS.includes(key)) {
       pushCloudStore();
     }
     return true;
@@ -826,21 +877,28 @@ export const db = {
   getNotifications: (): Notification[] => getStorage('notifications', INITIAL_NOTIFICATIONS),
   saveNotifications: (notifs: Notification[], pushToCloud = true) => setStorage('notifications', notifs, pushToCloud),
 
+  getDeletedItemIds: (): string[] => getStorage<string[]>('deleted_items', []),
+  saveDeletedItemIds: (ids: string[], pushToCloud = false) =>
+    setStorage('deleted_items', Array.from(new Set(ids)).slice(-600), pushToCloud),
+  recordDeletedItemIds: (ids: string[]) => recordDeletedItemIds(ids),
+  pushCloudStore: () => pushCloudStoreNow(),
+
   getStories: (): Story[] => getStorage('stories', INITIAL_STORIES),
-  saveStories: (stories: Story[]) => setStorage('stories', stories),
+  saveStories: (stories: Story[], pushToCloud = true) => setStorage('stories', stories, pushToCloud),
 
   getGroups: (): Group[] => getStorage('groups', INITIAL_GROUPS),
-  saveGroups: (groups: Group[]) => setStorage('groups', groups),
+  saveGroups: (groups: Group[], pushToCloud = true) => setStorage('groups', groups, pushToCloud),
 
   getPages: (): Page[] => getStorage('pages', INITIAL_PAGES),
-  savePages: (pages: Page[]) => setStorage('pages', pages),
+  savePages: (pages: Page[], pushToCloud = true) => setStorage('pages', pages, pushToCloud),
 
   getReels: (): Reel[] => {
     const stored = getStorage<Reel[]>('reels', INITIAL_REELS);
     if (!localStorage.getItem('fc_reels_v2_seeded')) {
       localStorage.setItem('fc_reels_v2_seeded', '1');
       const existingIds = new Set(stored.map(r => r.id));
-      const toAdd = SAMPLE_VIDEO_REELS.filter(r => !existingIds.has(r.id));
+      const deletedSet = new Set(getStorage<string[]>('deleted_items', []));
+      const toAdd = SAMPLE_VIDEO_REELS.filter(r => !existingIds.has(r.id) && !deletedSet.has(r.id));
       if (toAdd.length > 0) {
         const merged = [...toAdd, ...stored];
         setStorage('reels', merged);
@@ -849,16 +907,16 @@ export const db = {
     }
     return stored;
   },
-  saveReels: (reels: Reel[]) => setStorage('reels', reels),
+  saveReels: (reels: Reel[], pushToCloud = true) => setStorage('reels', reels, pushToCloud),
 
   getMarketplace: (): MarketplaceItem[] => getStorage('marketplace', INITIAL_MARKETPLACE),
-  saveMarketplace: (items: MarketplaceItem[]) => setStorage('marketplace', items),
+  saveMarketplace: (items: MarketplaceItem[], pushToCloud = true) => setStorage('marketplace', items, pushToCloud),
 
   getEvents: (): EventItem[] => getStorage('events', INITIAL_EVENTS),
-  saveEvents: (events: EventItem[]) => setStorage('events', events),
+  saveEvents: (events: EventItem[], pushToCloud = true) => setStorage('events', events, pushToCloud),
 
   getReports: (): Report[] => getStorage('reports', INITIAL_REPORTS),
-  saveReports: (reports: Report[]) => setStorage('reports', reports),
+  saveReports: (reports: Report[], pushToCloud = true) => setStorage('reports', reports, pushToCloud),
 
   getCurrentUser: (): User => {
     const users = db.getUsers();
@@ -1072,6 +1130,8 @@ export const db = {
   },
 
   deletePost: (postId: string) => {
+    const commentsToRemove = db.getComments().filter(c => c.postId === postId).map(c => c.id);
+    recordDeletedItemIds([postId, ...commentsToRemove]);
     const posts = db.getPosts().filter(p => p.id !== postId);
     db.savePosts(posts);
     const comments = db.getComments().filter(c => c.postId !== postId);
@@ -1110,6 +1170,7 @@ export const db = {
     if (!target) return false;
     if (target.userId !== userId && !isPrivileged) return false;
 
+    recordDeletedItemIds([commentId]);
     const remaining = comments.filter((c) => c.id !== commentId);
     db.saveComments(remaining);
 
@@ -1212,9 +1273,31 @@ export const db = {
     db.saveGroups(groups);
   },
 
+  updateGroup: (updatedGroup: Group) => {
+    const groups = db.getGroups().map((g) => (g.id === updatedGroup.id ? updatedGroup : g));
+    db.saveGroups(groups);
+  },
+
+  deleteGroup: (groupId: string) => {
+    recordDeletedItemIds([groupId]);
+    const groups = db.getGroups().filter((g) => g.id !== groupId);
+    db.saveGroups(groups);
+  },
+
   addPage: (page: Page) => {
     const pages = db.getPages();
     pages.push(page);
+    db.savePages(pages);
+  },
+
+  updatePage: (updatedPage: Page) => {
+    const pages = db.getPages().map((p) => (p.id === updatedPage.id ? updatedPage : p));
+    db.savePages(pages);
+  },
+
+  deletePage: (pageId: string) => {
+    recordDeletedItemIds([pageId]);
+    const pages = db.getPages().filter((p) => p.id !== pageId);
     db.savePages(pages);
   },
 
@@ -1225,6 +1308,7 @@ export const db = {
   },
 
   deleteReel: (reelId: string) => {
+    recordDeletedItemIds([reelId]);
     const reels = db.getReels().filter(r => r.id !== reelId);
     db.saveReels(reels);
   },
@@ -1280,6 +1364,7 @@ export const db = {
   },
 
   deleteMarketplaceItem: (itemId: string) => {
+    recordDeletedItemIds([itemId]);
     const items = db.getMarketplace().filter((i) => i.id !== itemId);
     db.saveMarketplace(items);
   },
@@ -1290,6 +1375,17 @@ export const db = {
     db.saveEvents(events);
   },
 
+  updateEvent: (updatedEvent: EventItem) => {
+    const events = db.getEvents().map((ev) => (ev.id === updatedEvent.id ? updatedEvent : ev));
+    db.saveEvents(events);
+  },
+
+  deleteEvent: (eventId: string) => {
+    recordDeletedItemIds([eventId]);
+    const events = db.getEvents().filter((ev) => ev.id !== eventId);
+    db.saveEvents(events);
+  },
+
   addStory: (story: Story) => {
     const stories = db.getStories();
     stories.unshift(story);
@@ -1297,6 +1393,7 @@ export const db = {
   },
 
   deleteStory: (storyId: string) => {
+    recordDeletedItemIds([storyId]);
     const stories = db.getStories().filter(s => s.id !== storyId);
     db.saveStories(stories);
   },
@@ -1317,6 +1414,7 @@ export const db = {
   },
 
   deleteReport: (reportId: string) => {
+    recordDeletedItemIds([reportId]);
     const reports = db.getReports().filter((r) => r.id !== reportId);
     db.saveReports(reports);
   }

@@ -65,8 +65,12 @@ export function ReelsPage() {
         refreshReels();
       }
     };
+    window.addEventListener('fc-cloud-updated', refreshReels);
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('fc-cloud-updated', refreshReels);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, [refreshReels]);
 
   useEffect(() => {

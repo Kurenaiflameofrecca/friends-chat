@@ -77,6 +77,7 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const FOUNDER_EMAIL = 'dareencutie22@gmail.com';
 const DATA_DIR = path.join(__dirname, '.data');
+const MEDIA_DIR = path.join(DATA_DIR, 'media');
 const STATE_FILE = path.join(DATA_DIR, 'sync-state.json');
 
 interface SyncUser {
@@ -193,6 +194,147 @@ function broadcastSync() {
 
 async function startServer() {
   const app = express();
+
+  const MIME_BY_EXT: Record<string, string> = {
+    webm: 'video/webm',
+    mp4: 'video/mp4',
+    ogg: 'audio/ogg',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    m4a: 'audio/mp4',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+  };
+
+  app.post(
+    '/api/media/upload',
+    express.raw({ type: '*/*', limit: '200mb' }),
+    (req: Request, res: Response) => {
+      try {
+        const bodyBuf = Buffer.isBuffer(req.body) ? req.body : null;
+        if (!bodyBuf || bodyBuf.length === 0) {
+          res.status(400).json({ ok: false, error: 'Empty media payload' });
+          return;
+        }
+
+        const rawName = typeof req.query.name === 'string' ? req.query.name : `media_${Date.now()}`;
+        const rawMime =
+          (typeof req.query.mime === 'string' && req.query.mime) ||
+          (typeof req.headers['content-type'] === 'string' && req.headers['content-type']) ||
+          'video/webm';
+
+        const baseName = rawName.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || `media_${Date.now()}`;
+        let ext = 'webm';
+        if (rawMime.includes('mp4')) ext = 'mp4';
+        else if (rawMime.includes('ogg')) ext = 'ogg';
+        else if (rawMime.includes('mpeg') || rawMime.includes('mp3')) ext = 'mp3';
+        else if (rawMime.includes('wav')) ext = 'wav';
+        else if (rawMime.includes('png')) ext = 'png';
+        else if (rawMime.includes('jpeg') || rawMime.includes('jpg')) ext = 'jpg';
+        else if (rawMime.includes('webp')) ext = 'webp';
+
+        if (!fs.existsSync(MEDIA_DIR)) {
+          fs.mkdirSync(MEDIA_DIR, { recursive: true });
+        }
+
+        const fileName = `${baseName}.${ext}`;
+        const filePath = path.join(MEDIA_DIR, fileName);
+        fs.writeFileSync(filePath, bodyBuf);
+
+        const cleanMime = rawMime.split(';')[0].trim() || MIME_BY_EXT[ext] || 'video/webm';
+        try {
+          fs.writeFileSync(`${filePath}.meta.json`, JSON.stringify({ mime: cleanMime }), 'utf-8');
+        } catch {
+          // Non-critical metadata
+        }
+
+        res.json({
+          ok: true,
+          url: `/api/media/${fileName}`,
+          mime: cleanMime,
+          size: bodyBuf.length,
+        });
+      } catch (err) {
+        console.error('Media upload failed:', err);
+        res.status(500).json({ ok: false, error: 'Failed to save media file.' });
+      }
+    }
+  );
+
+  const serveMediaFile = (req: Request, res: Response, isHead: boolean) => {
+    const rawFile = path.basename(String(req.params.fileName || ''));
+    if (!rawFile || rawFile.endsWith('.meta.json')) {
+      res.status(404).end();
+      return;
+    }
+    const filePath = path.join(MEDIA_DIR, rawFile);
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ ok: false, error: 'Media not found' });
+      return;
+    }
+
+    const stat = fs.statSync(filePath);
+    const fileSize = stat.size;
+    const ext = path.extname(rawFile).slice(1).toLowerCase();
+    let contentType = MIME_BY_EXT[ext] || 'application/octet-stream';
+    try {
+      const metaPath = `${filePath}.meta.json`;
+      if (fs.existsSync(metaPath)) {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')) as { mime?: string };
+        if (meta?.mime) contentType = meta.mime;
+      }
+    } catch {
+      // Fallback to extension MIME
+    }
+
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
+        return;
+      }
+      const start = match[1] ? Number(match[1]) : 0;
+      const end = match[2] ? Math.min(Number(match[2]), fileSize - 1) : fileSize - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
+        res.status(416).setHeader('Content-Range', `bytes */${fileSize}`).end();
+        return;
+      }
+      const chunkSize = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${fileSize}`);
+      res.setHeader('Content-Length', String(chunkSize));
+      if (isHead) {
+        res.end();
+        return;
+      }
+      fs.createReadStream(filePath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', String(fileSize));
+    if (isHead) {
+      res.end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
+  };
+
+  app.get('/api/media/:fileName', (req: Request, res: Response) => {
+    serveMediaFile(req, res, false);
+  });
+
+  app.head('/api/media/:fileName', (req: Request, res: Response) => {
+    serveMediaFile(req, res, true);
+  });
+
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -443,7 +585,7 @@ async function startServer() {
     });
   });
 
-  // Full online cloud data store for messages, posts, conversations, and live streams across mobile & laptop
+  // Full online cloud data store for messages, posts, conversations, stories, reels, groups, pages, events, marketplace, reports, and live streams across mobile & laptop
   const CLOUD_DATA_FILE = path.join(DATA_DIR, 'cloud-store.json');
   interface CloudStore {
     messages: Array<Record<string, unknown>>;
@@ -452,6 +594,14 @@ async function startServer() {
     comments: Array<Record<string, unknown>>;
     notifications: Array<Record<string, unknown>>;
     liveStreams: Array<Record<string, unknown>>;
+    stories: Array<Record<string, unknown>>;
+    reels: Array<Record<string, unknown>>;
+    groups: Array<Record<string, unknown>>;
+    pages: Array<Record<string, unknown>>;
+    events: Array<Record<string, unknown>>;
+    marketplace: Array<Record<string, unknown>>;
+    reports: Array<Record<string, unknown>>;
+    deletedItemIds: string[];
   }
 
   function loadCloudStore(): CloudStore {
@@ -466,12 +616,35 @@ async function startServer() {
           comments: Array.isArray(parsed.comments) ? parsed.comments : [],
           notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
           liveStreams: Array.isArray(parsed.liveStreams) ? parsed.liveStreams : [],
+          stories: Array.isArray(parsed.stories) ? parsed.stories : [],
+          reels: Array.isArray(parsed.reels) ? parsed.reels : [],
+          groups: Array.isArray(parsed.groups) ? parsed.groups : [],
+          pages: Array.isArray(parsed.pages) ? parsed.pages : [],
+          events: Array.isArray(parsed.events) ? parsed.events : [],
+          marketplace: Array.isArray(parsed.marketplace) ? parsed.marketplace : [],
+          reports: Array.isArray(parsed.reports) ? parsed.reports : [],
+          deletedItemIds: Array.isArray(parsed.deletedItemIds) ? parsed.deletedItemIds : [],
         };
       }
     } catch {
       // Ignore
     }
-    return { messages: [], conversations: [], posts: [], comments: [], notifications: [], liveStreams: [] };
+    return {
+      messages: [],
+      conversations: [],
+      posts: [],
+      comments: [],
+      notifications: [],
+      liveStreams: [],
+      stories: [],
+      reels: [],
+      groups: [],
+      pages: [],
+      events: [],
+      marketplace: [],
+      reports: [],
+      deletedItemIds: [],
+    };
   }
 
   let cloudStore: CloudStore = loadCloudStore();
@@ -489,16 +662,36 @@ async function startServer() {
 
   function mergeById(
     existing: Array<Record<string, unknown>>,
-    incoming: Array<Record<string, unknown>>
+    incoming: Array<Record<string, unknown>>,
+    deletedSet?: Set<string>
   ): Array<Record<string, unknown>> {
     const map = new Map<string, Record<string, unknown>>();
     for (const item of existing) {
-      if (item && typeof item.id === 'string') map.set(item.id, item);
+      if (item && typeof item.id === 'string' && !deletedSet?.has(item.id)) {
+        map.set(item.id, item);
+      }
     }
     for (const item of incoming) {
-      if (item && typeof item.id === 'string') map.set(item.id, item);
+      if (item && typeof item.id === 'string' && !deletedSet?.has(item.id)) {
+        map.set(item.id, item);
+      }
     }
     return Array.from(map.values());
+  }
+
+  function purgeDeletedFromCloudCollections(deletedSet: Set<string>) {
+    if (deletedSet.size === 0) return;
+    const filterNotDeleted = (arr: Array<Record<string, unknown>>) =>
+      arr.filter((item) => typeof item?.id !== 'string' || !deletedSet.has(item.id));
+    cloudStore.posts = filterNotDeleted(cloudStore.posts);
+    cloudStore.comments = filterNotDeleted(cloudStore.comments);
+    cloudStore.stories = filterNotDeleted(cloudStore.stories);
+    cloudStore.reels = filterNotDeleted(cloudStore.reels);
+    cloudStore.groups = filterNotDeleted(cloudStore.groups);
+    cloudStore.pages = filterNotDeleted(cloudStore.pages);
+    cloudStore.events = filterNotDeleted(cloudStore.events);
+    cloudStore.marketplace = filterNotDeleted(cloudStore.marketplace);
+    cloudStore.reports = filterNotDeleted(cloudStore.reports);
   }
 
   app.get('/api/cloud/data', (_req: Request, res: Response) => {
@@ -507,6 +700,20 @@ async function startServer() {
 
   app.post('/api/cloud/save', (req: Request, res: Response) => {
     const body = (req.body || {}) as Partial<CloudStore>;
+
+    if (Array.isArray(body.deletedItemIds) && body.deletedItemIds.length > 0) {
+      const mergedDeleted = Array.from(
+        new Set([
+          ...cloudStore.deletedItemIds,
+          ...body.deletedItemIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+        ])
+      ).slice(-600);
+      cloudStore.deletedItemIds = mergedDeleted;
+    }
+
+    const deletedSet = new Set(cloudStore.deletedItemIds);
+    purgeDeletedFromCloudCollections(deletedSet);
+
     if (Array.isArray(body.messages)) {
       cloudStore.messages = mergeById(cloudStore.messages, body.messages);
     }
@@ -528,10 +735,134 @@ async function startServer() {
       }
       cloudStore.conversations = Array.from(convMap.values());
     }
-    if (Array.isArray(body.posts)) cloudStore.posts = body.posts;
-    if (Array.isArray(body.comments)) cloudStore.comments = body.comments;
-    if (Array.isArray(body.notifications)) cloudStore.notifications = body.notifications;
-    if (Array.isArray(body.liveStreams)) cloudStore.liveStreams = body.liveStreams;
+    if (Array.isArray(body.posts)) {
+      cloudStore.posts = mergeById(cloudStore.posts, body.posts, deletedSet).sort(
+        (a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime()
+      );
+    }
+    if (Array.isArray(body.comments)) {
+      cloudStore.comments = mergeById(cloudStore.comments, body.comments, deletedSet).sort(
+        (a, b) => new Date(String(a.createdAt || 0)).getTime() - new Date(String(b.createdAt || 0)).getTime()
+      );
+    }
+    if (Array.isArray(body.notifications)) {
+      cloudStore.notifications = mergeById(cloudStore.notifications, body.notifications)
+        .sort((a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime())
+        .slice(0, 250);
+    }
+    if (Array.isArray(body.stories)) {
+      cloudStore.stories = mergeById(cloudStore.stories, body.stories, deletedSet).sort(
+        (a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime()
+      );
+    }
+    if (Array.isArray(body.reels)) {
+      cloudStore.reels = mergeById(cloudStore.reels, body.reels, deletedSet).sort(
+        (a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime()
+      );
+    }
+    if (Array.isArray(body.groups)) {
+      cloudStore.groups = mergeById(cloudStore.groups, body.groups, deletedSet);
+    }
+    if (Array.isArray(body.pages)) {
+      cloudStore.pages = mergeById(cloudStore.pages, body.pages, deletedSet);
+    }
+    if (Array.isArray(body.events)) {
+      cloudStore.events = mergeById(cloudStore.events, body.events, deletedSet).sort(
+        (a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime()
+      );
+    }
+    if (Array.isArray(body.marketplace)) {
+      cloudStore.marketplace = mergeById(cloudStore.marketplace, body.marketplace, deletedSet).sort(
+        (a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime()
+      );
+    }
+    if (Array.isArray(body.reports)) {
+      cloudStore.reports = mergeById(cloudStore.reports, body.reports, deletedSet);
+    }
+    if (Array.isArray(body.liveStreams)) {
+      const liveMap = new Map<string, Record<string, unknown>>();
+      for (const s of cloudStore.liveStreams) {
+        if (s && typeof s.id === 'string') liveMap.set(s.id, s);
+      }
+      for (const s of body.liveStreams) {
+        if (!s || typeof s.id !== 'string') continue;
+        const prev = liveMap.get(s.id);
+        if (!prev) {
+          liveMap.set(s.id, s);
+        } else {
+          const mergedStatus =
+            prev.status === 'ended' || s.status === 'ended' ? 'ended' : 'live';
+          const prevComments = Array.isArray(prev.comments) ? (prev.comments as Array<Record<string, unknown>>) : [];
+          const nextComments = Array.isArray(s.comments) ? (s.comments as Array<Record<string, unknown>>) : [];
+          const commentMap = new Map<string, Record<string, unknown>>();
+          for (const c of [...prevComments, ...nextComments]) {
+            if (c && typeof c.id === 'string') commentMap.set(c.id, c);
+          }
+
+          const prevReactions = Array.isArray(prev.recentReactions) ? (prev.recentReactions as Array<Record<string, unknown>>) : [];
+          const nextReactions = Array.isArray(s.recentReactions) ? (s.recentReactions as Array<Record<string, unknown>>) : [];
+          const reactionMap = new Map<string, Record<string, unknown>>();
+          for (const r of [...prevReactions, ...nextReactions]) {
+            if (r && typeof r.id === 'string') reactionMap.set(r.id, r);
+          }
+
+          liveMap.set(s.id, {
+            ...prev,
+            ...s,
+            status: mergedStatus,
+            endedAt: s.endedAt || prev.endedAt,
+            durationSec: Math.max(Number(prev.durationSec || 0), Number(s.durationSec || 0)) || undefined,
+            views: Math.max(Number(prev.views || 0), Number(s.views || 0)),
+            viewerCount: Math.max(Number(prev.viewerCount || 0), Number(s.viewerCount || 0)),
+            thumbnailUrl: s.thumbnailUrl || prev.thumbnailUrl,
+            recordingUrl: s.recordingUrl || prev.recordingUrl,
+            recordingMime: s.recordingMime || prev.recordingMime,
+            comments: Array.from(commentMap.values()).slice(-100),
+            recentReactions: Array.from(reactionMap.values()).slice(-25),
+          });
+        }
+      }
+      cloudStore.liveStreams = Array.from(liveMap.values())
+        .sort((a, b) => new Date(String(b.startedAt || 0)).getTime() - new Date(String(a.startedAt || 0)).getTime())
+        .slice(0, 50);
+    }
+    saveCloudStore();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/cloud/delete-live', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { streamId?: string };
+    const streamId = typeof body.streamId === 'string' ? body.streamId.trim() : '';
+    if (!streamId) {
+      res.status(400).json({ ok: false, error: 'Missing streamId' });
+      return;
+    }
+    const target = cloudStore.liveStreams.find((s) => s?.id === streamId);
+    const recordingUrl = typeof target?.recordingUrl === 'string' ? target.recordingUrl : '';
+    if (recordingUrl.startsWith('/api/media/')) {
+      const fileName = path.basename(recordingUrl);
+      const filePath = path.join(MEDIA_DIR, fileName);
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        if (fs.existsSync(`${filePath}.meta.json`)) fs.unlinkSync(`${filePath}.meta.json`);
+      } catch {
+        // Ignore cleanup error
+      }
+    }
+    cloudStore.liveStreams = cloudStore.liveStreams.filter((s) => s?.id !== streamId);
+    saveCloudStore();
+    res.json({ ok: true });
+  });
+
+  app.post('/api/cloud/delete-item', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { itemId?: string };
+    const itemId = typeof body.itemId === 'string' ? body.itemId.trim() : '';
+    if (!itemId) {
+      res.status(400).json({ ok: false, error: 'Missing itemId' });
+      return;
+    }
+    cloudStore.deletedItemIds = Array.from(new Set([...cloudStore.deletedItemIds, itemId])).slice(-600);
+    purgeDeletedFromCloudCollections(new Set([itemId]));
     saveCloudStore();
     res.json({ ok: true });
   });
@@ -604,8 +935,8 @@ async function startServer() {
     // Queue in pending signals as fallback for cellular/reconnecting HTTP polling
     const existingQueue = pendingCallSignals.get(toUserId) || [];
     existingQueue.push({ signalId, payload: envelopePayload, queuedAt: Date.now() });
-    if (existingQueue.length > 120) {
-      existingQueue.splice(0, existingQueue.length - 120);
+    if (existingQueue.length > 180) {
+      existingQueue.splice(0, existingQueue.length - 180);
     }
     pendingCallSignals.set(toUserId, existingQueue);
 
@@ -785,7 +1116,7 @@ async function startServer() {
       ws.isAlive = false;
       ws.ping();
     }
-  }, 25000);
+  }, 15000);
 
   wss.on('close', () => {
     clearInterval(wsHeartbeat);

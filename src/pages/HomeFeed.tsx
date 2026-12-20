@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Image as ImageIcon,
   BarChart3,
@@ -18,9 +18,14 @@ import {
   X,
   Check,
   RefreshCw,
+  Radio,
+  Eye,
+  Pin,
+  ArrowUp,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
+import { canViewLiveStream, formatViewsCount, useLiveStreams } from '../utils/liveStore';
 import { ReactionButton, ReactionSummary } from '../components/ReactionPicker';
 import { getUserSettings } from '../utils/settingsStore';
 import { Avatar } from '../components/Avatar';
@@ -35,11 +40,12 @@ import { PollCard } from '../components/PollCard';
 import { PostMediaGallery } from '../components/PostMediaGallery';
 import { getPostMediaItems, postHasMedia } from '../utils/postMedia';
 import { formatRelativeTime, getPostBgTheme } from '../utils/postStyles';
+import { CreatePostMode } from '../components/CreatePostModal';
 import { Post } from '../types';
 
 type FeedFilter = 'all' | 'friends' | 'photos' | 'polls' | 'saved';
 
-export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void }) {
+export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: CreatePostMode) => void }) {
   const {
     currentUser,
     users,
@@ -54,6 +60,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
     updateStatusNote,
     setSelectedProfileUser,
     setActiveTab,
+    openLiveStream,
     startConversation,
     setActiveConversationId,
     isRefreshingFeed,
@@ -62,7 +69,6 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
   } = useAuth();
 
   const [commentInputs, setCommentInputs] = useState<{ [postId: string]: string }>({});
-  const [activeCommentPostId, setActiveCommentPostId] = useState<string | null>(null);
   const [sharingPost, setSharingPost] = useState<Post | null>(null);
   const [sharedFeedbackPostId, setSharedFeedbackPostId] = useState<string | null>(null);
   const [stories, setStories] = useState(() => db.getStories());
@@ -70,9 +76,11 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all');
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [showBackToTop, setShowBackToTop] = useState(false);
 
   const [editingNote, setEditingNote] = useState(false);
   const [noteInput, setNoteInput] = useState(currentUser.statusNote || '');
+  const commentInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const refreshStories = useCallback(() => {
     setStories(db.getStories());
@@ -84,9 +92,22 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
         refreshStories();
       }
     };
+    const handleCloud = () => refreshStories();
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    window.addEventListener('fc-cloud-updated', handleCloud);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('fc-cloud-updated', handleCloud);
+    };
   }, [refreshStories]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 700);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   useEffect(() => {
     if (feedRefreshNonce > 0) {
@@ -97,6 +118,13 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
   const userSettings = getUserSettings(currentUser.id);
   const blockedIds = userSettings.blockedUserIds;
   const savedSet = new Set(currentUser.savedPosts || []);
+  const liveStreams = useLiveStreams();
+
+  const activeLives = useMemo(() => {
+    return liveStreams.filter(
+      (s) => s.status === 'live' && !blockedIds.includes(s.hostId) && canViewLiveStream(s, currentUser)
+    );
+  }, [liveStreams, blockedIds, currentUser]);
 
   const friendNotes = useMemo(() => {
     return users.filter(
@@ -170,6 +198,69 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
           <RefreshCw size={14} className="animate-spin" />
           <span>Refreshing News Feed...</span>
         </div>
+      )}
+
+      {/* Active Live Broadcasts Banner */}
+      {activeLives.length > 0 && userSettings.liveShowBadgeOnFeed !== false && (
+        <section className="bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 rounded-2xl p-3.5 text-white shadow-md space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping shrink-0" />
+              <Radio size={16} className="shrink-0" />
+              <h3 className="text-xs sm:text-sm font-extrabold tracking-tight truncate">
+                Happening Live Now ({activeLives.length})
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => openLiveStream(activeLives[0].id)}
+              className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 transition-colors cursor-pointer shrink-0"
+            >
+              Watch Now
+            </button>
+          </div>
+
+          <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-0.5">
+            {activeLives.map((s) => {
+              const hostUser = users.find((u) => u.id === s.hostId);
+              const hostName = hostUser?.name || s.hostName;
+              const hostAvatar = hostUser?.avatar ?? s.hostAvatar;
+              const views = Math.max(s.views || 0, s.viewerCount || 1);
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => openLiveStream(s.id)}
+                  className="flex items-center gap-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-xs border border-white/20 rounded-xl p-2 pr-3 text-left transition-all cursor-pointer shrink-0 min-w-[230px] max-w-[290px]"
+                >
+                  <div className="relative shrink-0">
+                    <Avatar
+                      src={hostAvatar}
+                      alt={hostName}
+                      className="w-11 h-11 rounded-full ring-2 ring-white"
+                      iconSize={20}
+                    />
+                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded bg-red-600 border border-white text-[9px] font-extrabold uppercase leading-tight">
+                      LIVE
+                    </span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-extrabold text-white truncate">
+                      {s.title || `${hostName} is Live`}
+                    </p>
+                    <p className="text-[11px] text-rose-100 truncate">
+                      {hostName}
+                    </p>
+                    <p className="text-[10px] text-white/85 flex items-center gap-1 mt-0.5 tabular-nums">
+                      <Eye size={10} />
+                      <span>{formatViewsCount(views)}</span>
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* Stories Bar */}
@@ -336,7 +427,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
           <Avatar src={currentUser.avatar} alt={currentUser.name} className="w-11 h-11 rounded-full shrink-0" />
           <button
             type="button"
-            onClick={onOpenCreatePost}
+            onClick={() => onOpenCreatePost('default')}
             className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 text-slate-500 dark:text-slate-400 text-left px-4 py-2.5 rounded-full font-medium text-sm transition-colors cursor-pointer"
           >
             What&apos;s on your mind, {currentUser.name.split(' ')[0]}?
@@ -356,7 +447,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
           </button>
           <button
             type="button"
-            onClick={onOpenCreatePost}
+            onClick={() => onOpenCreatePost('media')}
             className="flex items-center justify-center gap-2 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-emerald-600 dark:text-emerald-400 font-semibold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
           >
             <ImageIcon size={18} />
@@ -364,7 +455,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
           </button>
           <button
             type="button"
-            onClick={onOpenCreatePost}
+            onClick={() => onOpenCreatePost('poll')}
             className="flex items-center justify-center gap-2 py-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-blue-600 dark:text-blue-400 font-semibold text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
           >
             <BarChart3 size={18} />
@@ -448,6 +539,12 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                 key={post.id}
                 className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xs border border-slate-200/80 dark:border-slate-800 overflow-visible"
               >
+                {post.isPinned && (
+                  <div className="px-4 pt-2.5 pb-0 flex items-center gap-1.5 text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                    <Pin size={12} className="fill-current" />
+                    Pinned announcement
+                  </div>
+                )}
                 {/* Post Header */}
                 <div className="flex items-center justify-between p-4 pb-2">
                   <div
@@ -568,7 +665,13 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
 
                   <button
                     type="button"
-                    onClick={() => setActiveCommentPostId(activeCommentPostId === post.id ? null : post.id)}
+                    onClick={() => {
+                      const el = commentInputRefs.current[post.id];
+                      if (el) {
+                        el.focus();
+                        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                      }
+                    }}
                     className="flex items-center justify-center gap-2 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
                   >
                     <MessageCircle size={18} />
@@ -594,8 +697,11 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
                   {/* Comment Input */}
                   <form onSubmit={(e) => handleCommentSubmit(post.id, e)} className="flex items-center gap-2">
                     <Avatar src={currentUser.avatar} alt={currentUser.name} className="w-8 h-8 rounded-full shrink-0" iconSize={16} />
-                    <div className="flex-1 flex items-center bg-white dark:bg-slate-800 rounded-full px-3.5 py-1.5 border border-slate-200 dark:border-slate-700">
+                    <div className="flex-1 flex items-center bg-white dark:bg-slate-800 rounded-full px-3.5 py-1.5 border border-slate-200 dark:border-slate-700 focus-within:ring-2 focus-within:ring-blue-500/30">
                       <input
+                        ref={(el) => {
+                          commentInputRefs.current[post.id] = el;
+                        }}
                         type="text"
                         placeholder="Write a comment..."
                         value={commentInputs[post.id] || ''}
@@ -730,6 +836,18 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: () => void })
           }
         }}
       />
+
+      {showBackToTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          aria-label="Back to top"
+          className="fixed bottom-20 md:bottom-6 right-4 z-30 h-10 px-3.5 rounded-full bg-slate-900/90 dark:bg-white/95 text-white dark:text-slate-900 shadow-lg text-xs font-bold flex items-center gap-1.5 hover:scale-105 transition-transform cursor-pointer"
+        >
+          <ArrowUp size={14} />
+          Top
+        </button>
+      )}
     </div>
   );
 }

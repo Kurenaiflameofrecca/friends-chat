@@ -16,7 +16,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getActiveLiveStreams } from '../utils/liveStore';
+import { canViewLiveStream, useLiveStreams } from '../utils/liveStore';
 import { Avatar } from './Avatar';
 import { FounderBadge } from './FounderBadge';
 
@@ -29,9 +29,13 @@ export function Sidebar() {
     setActiveTab,
     refreshHomeFeed,
     setSelectedProfileUser,
+    openLiveStream,
   } = useAuth();
   const unreadNotifs = notifications.filter((n) => n.userId === currentUser.id && !n.read).length;
-  const activeLiveCount = getActiveLiveStreams().length;
+  const activeLives = useLiveStreams().filter(
+    (s) => s.status === 'live' && canViewLiveStream(s, currentUser)
+  );
+  const activeLiveCount = activeLives.length;
 
   const navBtn = (tab: string) =>
     `w-full flex items-center gap-3 px-2.5 py-2 rounded-xl font-medium text-sm transition-colors cursor-pointer ${
@@ -160,8 +164,7 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => {
-            setActiveTab('live');
-            setSelectedProfileUser(null);
+            openLiveStream(activeLives[0]?.id);
           }}
           className={navBtn('live')}
         >

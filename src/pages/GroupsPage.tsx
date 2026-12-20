@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Users,
   Plus,
@@ -18,6 +18,7 @@ import {
   Smile,
   BarChart2,
   Palette,
+  Edit3,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
@@ -96,6 +97,16 @@ export function GroupsPage() {
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const [confirmDeleteGroup, setConfirmDeleteGroup] = useState(false);
 
+  // Edit group modal state
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editCoverPhoto, setEditCoverPhoto] = useState('');
+  const [editPrivacy, setEditPrivacy] = useState<'public' | 'private'>('public');
+  const [isUploadingEditCover, setIsUploadingEditCover] = useState(false);
+
+  const commentInputRefs = useRef<{ [postId: string]: HTMLInputElement | null }>({});
+
   const selectedGroup = useMemo(
     () => groups.find((g) => g.id === selectedGroupId) || null,
     [groups, selectedGroupId]
@@ -115,6 +126,19 @@ export function GroupsPage() {
     setPollOptions(['', '']);
     setConfirmDeleteGroup(false);
   }, [selectedGroupId]);
+
+  useEffect(() => {
+    const refreshFromStore = () => setGroups(db.getGroups());
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === 'fc_groups') refreshFromStore();
+    };
+    window.addEventListener('fc-cloud-updated', refreshFromStore);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('fc-cloud-updated', refreshFromStore);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
 
   useEffect(() => {
     if (!lightboxImage) return;
@@ -207,14 +231,47 @@ export function GroupsPage() {
   };
 
   const handleDeleteGroup = (groupId: string) => {
-    const remaining = db.getGroups().filter((g) => g.id !== groupId);
-    db.saveGroups(remaining);
-    // Clean up posts belonging to the deleted group
+    const groupPostsToRemove = db.getPosts().filter((p) => p.groupId === groupId).map((p) => p.id);
+    if (groupPostsToRemove.length > 0) {
+      db.recordDeletedItemIds(groupPostsToRemove);
+    }
+    db.deleteGroup(groupId);
     const remainingPosts = db.getPosts().filter((p) => p.groupId !== groupId);
     db.savePosts(remainingPosts);
-    setGroups(remaining);
+    refreshGroups();
     setSelectedGroupId(null);
     setConfirmDeleteGroup(false);
+  };
+
+  const handleOpenEditGroup = (group: Group) => {
+    setEditName(group.name);
+    setEditDescription(group.description);
+    setEditCoverPhoto(group.coverPhoto);
+    setEditPrivacy(group.privacy);
+    setShowEditModal(true);
+  };
+
+  const handleSaveEditGroup = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedGroup || !editName.trim() || isUploadingEditCover) return;
+    const updated: Group = {
+      ...selectedGroup,
+      name: editName.trim(),
+      description: editDescription.trim(),
+      coverPhoto: editCoverPhoto || selectedGroup.coverPhoto,
+      privacy: editPrivacy,
+    };
+    db.updateGroup(updated);
+    refreshGroups();
+    setShowEditModal(false);
+  };
+
+  const focusCommentInput = (postId: string) => {
+    const el = commentInputRefs.current[postId];
+    if (el) {
+      el.focus();
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   };
 
   const handleCreateGroupPost = (e: React.FormEvent) => {
@@ -323,6 +380,7 @@ export function GroupsPage() {
             <img
               src={selectedGroup.coverPhoto}
               alt={selectedGroup.name}
+              referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-transparent to-transparent" />
@@ -374,6 +432,16 @@ export function GroupsPage() {
                     </>
                   )}
                 </button>
+                {canDeleteGroup && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditGroup(selectedGroup)}
+                    title="Edit group"
+                    className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                  >
+                    <Edit3 size={16} />
+                  </button>
+                )}
                 {canDeleteGroup && !confirmDeleteGroup && (
                   <button
                     type="button"
@@ -884,6 +952,7 @@ export function GroupsPage() {
                       />
                       <button
                         type="button"
+                        onClick={() => focusCommentInput(post.id)}
                         className="flex items-center justify-center gap-2 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-sm cursor-pointer transition-colors"
                       >
                         <MessageCircle size={17} /> Comment
@@ -903,16 +972,28 @@ export function GroupsPage() {
                     </div>
 
                     <div className="p-3 space-y-2 bg-slate-50/60 dark:bg-slate-950/40 rounded-b-2xl">
-                      <form onSubmit={(e) => handleCommentSubmit(post.id, e)} className="flex gap-2">
+                      <form onSubmit={(e) => handleCommentSubmit(post.id, e)} className="flex items-center gap-2">
                         <input
+                          ref={(el) => {
+                            commentInputRefs.current[post.id] = el;
+                          }}
                           type="text"
                           placeholder="Write a comment..."
                           value={commentInputs[post.id] || ''}
                           onChange={(e) =>
                             setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
                           }
-                          className="flex-1 bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-3.5 py-1.5 rounded-full text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
+                          className="flex-1 bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-3.5 py-2 rounded-full text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
                         />
+                        {(commentInputs[post.id] || '').trim() && (
+                          <button
+                            type="submit"
+                            aria-label="Send comment"
+                            className="w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Send size={13} />
+                          </button>
+                        )}
                       </form>
                       {postComments.map((c) => {
                         const cLikes = c.likes || [];
@@ -1041,6 +1122,7 @@ export function GroupsPage() {
                   <img
                     src={p.image}
                     alt=""
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
                   />
                 </button>
@@ -1125,6 +1207,99 @@ export function GroupsPage() {
             }
           }}
         />
+
+        {showEditModal && (
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget && !isUploadingEditCover) setShowEditModal(false);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div className="bg-white dark:bg-slate-900 w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                  Edit Group
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(false)}
+                  className="p-1.5 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <form onSubmit={handleSaveEditGroup} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Group Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white border-none outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Description
+                  </label>
+                  <textarea
+                    value={editDescription}
+                    onChange={(e) => setEditDescription(e.target.value)}
+                    rows={3}
+                    className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white border-none outline-none resize-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Privacy
+                  </label>
+                  <select
+                    value={editPrivacy}
+                    onChange={(e) => setEditPrivacy(e.target.value as 'public' | 'private')}
+                    className="w-full bg-slate-100 dark:bg-slate-800 px-3 py-2.5 rounded-xl text-sm text-slate-900 dark:text-white border-none outline-none cursor-pointer"
+                  >
+                    <option value="public">Public</option>
+                    <option value="private">Private</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Cover Photo
+                  </label>
+                  <ImageUploadBox
+                    value={editCoverPhoto}
+                    onChange={setEditCoverPhoto}
+                    folder="posts"
+                    label="Update Group Cover"
+                    helperText="Recommended landscape image"
+                    maxDimension={1280}
+                    previewClassName="h-28"
+                    onUploadingChange={setIsUploadingEditCover}
+                  />
+                </div>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowEditModal(false)}
+                    className="flex-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold py-2.5 rounded-xl text-sm cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isUploadingEditCover}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-400 text-white font-semibold py-2.5 rounded-xl text-sm shadow-xs cursor-pointer"
+                  >
+                    {isUploadingEditCover ? 'Uploading...' : 'Save Changes'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1238,6 +1413,7 @@ export function GroupsPage() {
                   <img
                     src={group.coverPhoto}
                     alt={group.name}
+                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                 </div>

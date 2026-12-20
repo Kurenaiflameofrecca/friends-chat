@@ -15,6 +15,7 @@ import {
   ExternalLink,
   PenTool,
   Volume2,
+  RefreshCw,
 } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 import { Avatar } from './Avatar';
@@ -44,6 +45,9 @@ export function CallModal() {
     screenShareIssue,
     isMinimized,
     callDuration,
+    ringRemainingSec,
+    isRingtoneBlocked,
+    callEndedNotice,
     mediaNotice,
     acceptCall,
     declineCall,
@@ -51,11 +55,14 @@ export function CallModal() {
     connectDemoPreview,
     toggleMute,
     toggleCamera,
+    retryMedia,
     toggleScreenShare,
     startWhiteboardMode,
     attachWhiteboardStream,
     stopScreenShare,
     setIsMinimized,
+    unlockRingtoneSound,
+    clearCallEndedNotice,
     clearMediaNotice,
   } = useCall();
 
@@ -66,8 +73,12 @@ export function CallModal() {
   const [audioBlocked, setAudioBlocked] = useState(false);
 
   const isSharingMedia = isScreenSharing || isWhiteboardSharing;
-  const hasLocalVideo = Boolean(localStream && localStream.getVideoTracks().length > 0 && !isCameraOff);
-  const hasRemoteVideo = Boolean(remoteStream && remoteStream.getVideoTracks().length > 0 && !peerCameraOff);
+  const hasLocalVideo = Boolean(
+    localStream && localStream.getVideoTracks().some((t) => t.readyState === 'live') && !isCameraOff
+  );
+  const hasRemoteVideo = Boolean(
+    remoteStream && remoteStream.getVideoTracks().some((t) => t.readyState === 'live') && !peerCameraOff
+  );
 
   useEffect(() => {
     if (localVideoRef.current) {
@@ -81,16 +92,25 @@ export function CallModal() {
   }, [localStream, hasLocalVideo, isMinimized, callStatus]);
 
   useEffect(() => {
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = hasRemoteVideo ? remoteStream : null;
+    const videoEl = remoteVideoRef.current;
+    if (videoEl) {
+      videoEl.srcObject = hasRemoteVideo ? remoteStream : null;
       if (hasRemoteVideo) {
-        void remoteVideoRef.current.play().catch(() => {});
+        videoEl.onloadedmetadata = () => {
+          void videoEl.play().catch(() => {});
+        };
+        void videoEl.play().catch(() => {});
+      } else {
+        videoEl.onloadedmetadata = null;
       }
     }
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = remoteStream || null;
+    const audioEl = remoteAudioRef.current;
+    if (audioEl) {
+      audioEl.srcObject = remoteStream || null;
       if (remoteStream && remoteStream.getAudioTracks().length > 0) {
-        void remoteAudioRef.current
+        audioEl.muted = false;
+        audioEl.volume = 1;
+        void audioEl
           .play()
           .then(() => setAudioBlocked(false))
           .catch(() => setAudioBlocked(true));
@@ -101,20 +121,64 @@ export function CallModal() {
   }, [remoteStream, hasRemoteVideo, isMinimized, callStatus]);
 
   const handleUnlockAudio = () => {
-    if (remoteAudioRef.current) {
-      void remoteAudioRef.current
+    const audioEl = remoteAudioRef.current;
+    if (audioEl) {
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      void audioEl
         .play()
         .then(() => setAudioBlocked(false))
         .catch(() => {});
     }
   };
 
-  if (callStatus === 'idle' || !peerUser) return null;
+  const handleAcceptWithAudioUnlock = () => {
+    const audioEl = remoteAudioRef.current;
+    if (audioEl) {
+      // Prime audio element synchronously inside the user tap so iOS/Android allows speaker output after async getUserMedia
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      void audioEl.play().catch(() => {});
+    }
+    void acceptCall();
+  };
+
+  if (callStatus === 'idle' || !peerUser) {
+    if (!callEndedNotice) return null;
+    return (
+      <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[75] max-w-sm w-[92vw] rounded-2xl bg-gray-900/95 border border-white/15 text-white px-4 py-3 shadow-2xl flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-8 h-8 rounded-full bg-red-500/20 text-red-400 flex items-center justify-center shrink-0">
+            <PhoneOff size={15} />
+          </span>
+          <p className="text-xs sm:text-sm font-semibold truncate">{callEndedNotice}</p>
+        </div>
+        <button
+          type="button"
+          onClick={clearCallEndedNotice}
+          className="p-1 rounded-full hover:bg-white/10 text-gray-400 hover:text-white cursor-pointer shrink-0"
+          aria-label="Close notice"
+        >
+          <X size={14} />
+        </button>
+      </div>
+    );
+  }
 
   // Incoming Call Overlay
   if (callStatus === 'ringing') {
     return (
-      <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+      <>
+        <audio
+          ref={remoteAudioRef}
+          autoPlay
+          playsInline
+          className="fixed -bottom-24 left-0 w-px h-px opacity-0 pointer-events-none"
+        />
+        <div
+          onClick={unlockRingtoneSound}
+          className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-md flex items-center justify-center p-4"
+        >
         <div className="w-full max-w-sm rounded-3xl bg-gray-900 border border-white/15 shadow-2xl p-6 text-center text-white space-y-6">
           <div className="space-y-1">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-600/25 text-blue-300 text-xs font-bold border border-blue-500/30">
@@ -136,6 +200,19 @@ export function CallModal() {
           <div>
             <h3 className="text-xl font-bold">{peerUser.name}</h3>
             <p className="text-sm text-gray-400 mt-0.5">is calling you on FRIENDS CHAT...</p>
+            {isRingtoneBlocked && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  unlockRingtoneSound();
+                }}
+                className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-bold border border-amber-400/30 cursor-pointer transition-colors"
+              >
+                <Volume2 size={13} />
+                Tap for Ringtone Sound
+              </button>
+            )}
           </div>
 
           <div className="flex items-center justify-center gap-8 pt-2">
@@ -152,7 +229,7 @@ export function CallModal() {
 
             <button
               type="button"
-              onClick={() => void acceptCall()}
+              onClick={handleAcceptWithAudioUnlock}
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
               <span className="w-14 h-14 rounded-full bg-emerald-500 group-hover:bg-emerald-600 flex items-center justify-center shadow-lg transition-transform group-hover:scale-105">
@@ -163,13 +240,19 @@ export function CallModal() {
           </div>
         </div>
       </div>
+      </>
     );
   }
 
   // Minimized Floating PiP + Persistent Full Call Window (keeps Whiteboard canvas & audio uninterrupted)
   return (
     <>
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        className="fixed -bottom-24 left-0 w-px h-px opacity-0 pointer-events-none"
+      />
 
       {isMinimized && (
         <div className="fixed bottom-4 right-4 z-[70] w-64 rounded-2xl bg-gray-900 border border-white/15 shadow-2xl overflow-hidden text-white">
@@ -303,7 +386,7 @@ export function CallModal() {
                 </button>
               </div>
 
-              {screenShareIssue !== 'none' && (
+              {screenShareIssue !== 'none' ? (
                 <div className="flex flex-wrap items-center gap-2 pl-6">
                   {(isEmbeddedFrame || screenShareIssue === 'policy') && (
                     <a
@@ -333,6 +416,28 @@ export function CallModal() {
                       <MonitorUp size={12} />
                       Try Again
                     </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => void retryMedia()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-gray-950 font-bold text-[11px] cursor-pointer transition-colors"
+                  >
+                    <RefreshCw size={12} />
+                    Retry Camera & Mic
+                  </button>
+                  {isEmbeddedFrame && (
+                    <a
+                      href={window.location.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-gray-950 font-bold text-[11px] transition-colors"
+                    >
+                      <ExternalLink size={12} />
+                      Open in New Tab
+                    </a>
                   )}
                 </div>
               )}
@@ -376,7 +481,7 @@ export function CallModal() {
                     <h4 className="text-xl font-bold">{peerUser.name}</h4>
                     <p className="text-sm text-gray-400 mt-1">
                       {callStatus === 'calling'
-                        ? 'Ringing... Waiting for answer'
+                        ? `Ringing... Auto-ends in ${ringRemainingSec}s if unanswered`
                         : callType === 'audio'
                         ? `Audio connected • ${formatTimer(callDuration)}`
                         : remoteStream
@@ -386,14 +491,26 @@ export function CallModal() {
                   </div>
 
                   {callStatus === 'calling' && (
-                    <button
-                      type="button"
-                      onClick={connectDemoPreview}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-blue-300 border border-white/15 transition-colors cursor-pointer"
-                    >
-                      <Sparkles size={13} className="text-amber-300" />
-                      <span>Preview Call Now (Solo Test)</span>
-                    </button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      {isRingtoneBlocked && (
+                        <button
+                          type="button"
+                          onClick={unlockRingtoneSound}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-xs font-semibold text-amber-300 border border-amber-400/30 transition-colors cursor-pointer"
+                        >
+                          <Volume2 size={13} />
+                          <span>Enable Ringtone Sound</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={connectDemoPreview}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-blue-300 border border-white/15 transition-colors cursor-pointer"
+                      >
+                        <Sparkles size={13} className="text-amber-300" />
+                        <span>Preview Call Now (Solo Test)</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               )

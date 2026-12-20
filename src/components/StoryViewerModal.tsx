@@ -9,6 +9,8 @@ import {
   Play,
   ChevronUp,
   MessageSquare,
+  Send,
+  Check,
 } from 'lucide-react';
 import { Story } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -117,6 +119,7 @@ export function StoryMedia({ story, mode, isPaused = false, onVideoEnded }: Stor
     <img
       src={resolvedUrl}
       alt={story.caption || `${story.authorName}'s story`}
+      referrerPolicy="no-referrer"
       className={`w-full h-full ${
         mode === 'thumbnail'
           ? 'object-cover group-hover:scale-105 transition-transform duration-300'
@@ -156,11 +159,15 @@ export function StoryViewerModal({
     setSelectedProfileUser,
     setActiveTab,
     startConversation,
+    sendMessage,
     setActiveConversationId,
   } = useAuth();
   const [currentIndex, setCurrentIndex] = useState<number>(initialIndex ?? 0);
   const [progress, setProgress] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
+  const [isTypingReply, setIsTypingReply] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [replyFeedback, setReplyFeedback] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showViewers, setShowViewers] = useState(false);
 
@@ -169,6 +176,9 @@ export function StoryViewerModal({
       setCurrentIndex(initialIndex);
       setProgress(0);
       setIsPaused(false);
+      setIsTypingReply(false);
+      setReplyText('');
+      setReplyFeedback('');
       setConfirmDelete(false);
       setShowViewers(false);
     }
@@ -230,9 +240,9 @@ export function StoryViewerModal({
     }
   };
 
-  // Auto progress timer for image & text stories (paused when viewers panel is open)
+  // Auto progress timer for image & text stories (paused when viewers panel or reply input is active)
   useEffect(() => {
-    if (initialIndex === null || !activeStory || isPaused || confirmDelete || showViewers) return;
+    if (initialIndex === null || !activeStory || isPaused || isTypingReply || confirmDelete || showViewers) return;
     if (activeStory.mediaType === 'video') {
       setProgress(50);
       return;
@@ -247,7 +257,7 @@ export function StoryViewerModal({
     }, stepMs);
 
     return () => window.clearInterval(timer);
-  }, [initialIndex, activeStory?.id, activeStory?.mediaType, isPaused, confirmDelete, showViewers]);
+  }, [initialIndex, activeStory?.id, activeStory?.mediaType, isPaused, isTypingReply, confirmDelete, showViewers]);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -295,6 +305,22 @@ export function StoryViewerModal({
     } else {
       setProgress(0);
     }
+  };
+
+  const sendStoryReply = (textToSend: string) => {
+    const clean = textToSend.trim();
+    if (!clean || isOwner) return;
+    const convId = startConversation(activeStory.userId);
+    if (!convId) return;
+    const storySnippet = activeStory.caption || activeStory.text || 'your story';
+    const formatted = `Replied to story (${storySnippet.slice(0, 32)}): ${clean}`;
+    sendMessage(convId, formatted);
+    setReplyText('');
+    setIsTypingReply(false);
+    setReplyFeedback('Sent to Messenger!');
+    window.setTimeout(() => {
+      setReplyFeedback((prev) => (prev === 'Sent to Messenger!' ? '' : prev));
+    }, 2200);
   };
 
   return (
@@ -432,7 +458,7 @@ export function StoryViewerModal({
           <StoryMedia
             story={activeStory}
             mode="full"
-            isPaused={isPaused || confirmDelete || showViewers}
+            isPaused={isPaused || isTypingReply || confirmDelete || showViewers}
             onVideoEnded={handleNext}
           />
 
@@ -455,13 +481,65 @@ export function StoryViewerModal({
           )}
         </div>
 
-        {/* Bottom Caption & Views */}
-        <div className="absolute bottom-0 inset-x-0 z-20 p-4 pt-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent space-y-2">
+        {/* Bottom Caption, Reply & Views */}
+        <div className="absolute bottom-0 inset-x-0 z-20 p-4 pt-10 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-2.5">
           {activeStory.caption && (
             <p className="text-white text-sm text-center font-medium drop-shadow">
               {activeStory.caption}
             </p>
           )}
+
+          {replyFeedback && (
+            <div className="mx-auto w-fit px-3 py-1 rounded-full bg-emerald-600/90 text-white text-[11px] font-bold flex items-center gap-1 shadow">
+              <Check size={12} />
+              {replyFeedback}
+            </div>
+          )}
+
+          {!isOwner && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-center gap-2">
+                {['❤️', '😂', '😮', '🔥', '👏'].map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => sendStoryReply(emoji)}
+                    className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/30 active:scale-95 text-lg flex items-center justify-center transition-all cursor-pointer backdrop-blur-xs"
+                    title={`React ${emoji}`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  sendStoryReply(replyText);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  value={replyText}
+                  onFocus={() => setIsTypingReply(true)}
+                  onBlur={() => setIsTypingReply(false)}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder={`Reply to ${activeStory.authorName.split(' ')[0]}...`}
+                  className="flex-1 bg-white/15 focus:bg-white/25 text-white placeholder-white/70 text-xs px-3.5 py-2.5 rounded-full border border-white/25 outline-none backdrop-blur-xs"
+                />
+                {replyText.trim() && (
+                  <button
+                    type="submit"
+                    aria-label="Send story reply"
+                    className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 cursor-pointer shadow"
+                  >
+                    <Send size={15} />
+                  </button>
+                )}
+              </form>
+            </div>
+          )}
+
           <div className="flex items-center justify-between text-white/90 text-xs">
             {isOwner ? (
               <button
@@ -498,7 +576,7 @@ export function StoryViewerModal({
             ) : (
               <span />
             )}
-            <span className="text-white/70">
+            <span className="text-white/70 tabular-nums">
               {currentIndex + 1} / {stories.length}
             </span>
           </div>

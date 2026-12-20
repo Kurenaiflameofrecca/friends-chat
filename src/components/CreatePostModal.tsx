@@ -12,7 +12,6 @@ import {
   Palette,
   UploadCloud,
   Pin,
-  Crown,
   Link2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -24,9 +23,13 @@ import { MediaComposerGrid } from './PostMediaGallery';
 import { POST_BG_THEMES, POST_FEELINGS, getPostBgTheme } from '../utils/postStyles';
 import { PostMediaItem } from '../types';
 
+export type CreatePostMode = 'default' | 'media' | 'poll';
+
 interface CreatePostModalProps {
   isOpen: boolean;
   onClose: () => void;
+  initialMode?: CreatePostMode;
+  pageId?: string;
 }
 
 const PRESET_IMAGES = [
@@ -37,7 +40,12 @@ const PRESET_IMAGES = [
   'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1200&auto=format&fit=crop&q=80',
 ];
 
-export function CreatePostModal({ isOpen, onClose }: CreatePostModalProps) {
+export function CreatePostModal({
+  isOpen,
+  onClose,
+  initialMode = 'default',
+  pageId,
+}: CreatePostModalProps) {
   const { currentUser, createPost } = useAuth();
   const isFounder = Boolean(currentUser.isFounder);
 
@@ -69,8 +77,22 @@ export function CreatePostModal({ isOpen, onClose }: CreatePostModalProps) {
     if (isOpen) {
       setPrivacy(getUserSettings(currentUser.id).defaultPostPrivacy);
       setUploadError('');
+      if (initialMode === 'media') {
+        setShowMediaPicker(true);
+        setShowPollBuilder(false);
+        setShowThemePicker(false);
+        setBgStyle('none');
+      } else if (initialMode === 'poll') {
+        setShowPollBuilder(true);
+        setShowMediaPicker(false);
+        setShowThemePicker(false);
+        setBgStyle('none');
+      } else {
+        setShowMediaPicker(false);
+        setShowPollBuilder(false);
+      }
     }
-  }, [isOpen, currentUser.id]);
+  }, [isOpen, initialMode, currentUser.id]);
 
   if (!isOpen) return null;
 
@@ -162,6 +184,7 @@ export function CreatePostModal({ isOpen, onClose }: CreatePostModalProps) {
       videoUrl: singleVideo,
       bgStyle: activeTheme ? activeTheme.id : undefined,
       feeling: feeling || undefined,
+      pageId: pageId || undefined,
       isPinned: isFounder && pinOnPost ? true : undefined,
       isFounderUpdate: isFounder ? true : undefined,
       poll: hasValidPoll
@@ -288,15 +311,6 @@ export function CreatePostModal({ isOpen, onClose }: CreatePostModalProps) {
               </div>
             </div>
           </div>
-
-          {isFounder && (
-            <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/50 text-[11px] text-amber-800 dark:text-amber-200">
-              <Crown size={14} className="text-amber-500 shrink-0" />
-              <span>
-                <strong>Unlimited Uploads</strong> · Add as many photos and videos as you want with no file limit.
-              </span>
-            </div>
-          )}
 
           {/* Text Area (supports Colored Theme Card when selected) */}
           {activeTheme ? (

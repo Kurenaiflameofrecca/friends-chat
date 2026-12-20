@@ -168,7 +168,7 @@ export interface Notification {
     name: string;
     avatar: string;
   };
-  type: 'like' | 'comment' | 'friend_request' | 'message' | 'friend_accept' | 'group_invite' | 'page_follow' | 'follow';
+  type: 'like' | 'comment' | 'friend_request' | 'message' | 'friend_accept' | 'group_invite' | 'page_follow' | 'follow' | 'live';
   content: string;
   targetId?: string; // postId or userId
   read: boolean;

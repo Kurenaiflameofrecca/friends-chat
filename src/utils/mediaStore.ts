@@ -60,6 +60,66 @@ export async function saveMediaBlob(blob: Blob, id?: string): Promise<string> {
   return url;
 }
 
+export async function uploadMediaBlobToServer(
+  blob: Blob,
+  id?: string
+): Promise<{ url: string; mime: string } | null> {
+  try {
+    const safeName = (id || `media_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`).replace(
+      /[^a-zA-Z0-9_-]/g,
+      ''
+    );
+    const mime = blob.type || 'video/webm';
+    const res = await fetch(
+      `/api/media/upload?name=${encodeURIComponent(safeName)}&mime=${encodeURIComponent(mime)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': mime.split(';')[0] || 'application/octet-stream' },
+        body: blob,
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; url?: string; mime?: string };
+    if (data?.ok && data.url) {
+      return { url: data.url, mime: data.mime || mime };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAndUploadMediaBlob(
+  blob: Blob,
+  id?: string
+): Promise<{ url: string; mime: string }> {
+  const key = id || `media_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  const mime = blob.type || 'video/webm';
+
+  // Save locally first so offline or immediate playback never fails
+  let idbUrl = '';
+  try {
+    idbUrl = await saveMediaBlob(blob, key);
+  } catch {
+    idbUrl = '';
+  }
+
+  // Upload to server so all users across phones/laptops can play the replay
+  const uploaded = await uploadMediaBlobToServer(blob, key);
+  if (uploaded?.url) {
+    if (!objectUrlCache.has(uploaded.url)) {
+      try {
+        objectUrlCache.set(uploaded.url, URL.createObjectURL(blob));
+      } catch {
+        // Ignore cache warm error
+      }
+    }
+    return { url: uploaded.url, mime: uploaded.mime || mime };
+  }
+
+  return { url: idbUrl, mime };
+}
+
 export async function getMediaBlob(idbUrl: string): Promise<Blob | null> {
   if (!isIdbUrl(idbUrl)) return null;
   const key = idbUrl.slice(IDB_PREFIX.length);
@@ -79,6 +139,7 @@ export async function getMediaBlob(idbUrl: string): Promise<Blob | null> {
 }
 
 export async function getMediaObjectUrl(url: string): Promise<string> {
+  if (!url) return '';
   if (!isIdbUrl(url)) return url;
 
   const cached = objectUrlCache.get(url);

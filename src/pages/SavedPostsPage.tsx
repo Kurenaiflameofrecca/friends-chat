@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
   Bookmark,
   Globe,
@@ -9,6 +9,8 @@ import {
   Heart,
   Users,
   Lock,
+  Send,
+  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ReactionButton, ReactionSummary } from '../components/ReactionPicker';
@@ -47,6 +49,8 @@ export function SavedPostsPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const [commentInputs, setCommentInputs] = useState<{ [postId: string]: string }>({});
+  const [lastUnsaved, setLastUnsaved] = useState<{ id: string; title: string } | null>(null);
+  const commentInputRefs = useRef<{ [postId: string]: HTMLInputElement | null }>({});
 
   const savedPostIds = currentUser.savedPosts || [];
 
@@ -58,6 +62,12 @@ export function SavedPostsPage() {
     document.addEventListener('keydown', handleEsc);
     return () => document.removeEventListener('keydown', handleEsc);
   }, [lightboxImage]);
+
+  useEffect(() => {
+    if (!lastUnsaved) return;
+    const timer = window.setTimeout(() => setLastUnsaved(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [lastUnsaved]);
 
   const savedPostsList = useMemo(() => {
     let base = posts.filter((p) => savedPostIds.includes(p.id));
@@ -72,9 +82,26 @@ export function SavedPostsPage() {
     );
   }, [posts, savedPostIds, filter, searchQuery]);
 
-  const handleUnsave = (postId: string) => {
-    const newSaved = savedPostIds.filter((id) => id !== postId);
+  const handleUnsave = (post: Post) => {
+    const newSaved = savedPostIds.filter((id) => id !== post.id);
     updateUserProfile({ savedPosts: newSaved });
+    setLastUnsaved({ id: post.id, title: post.author.name });
+  };
+
+  const handleUndoUnsave = () => {
+    if (!lastUnsaved) return;
+    if (!savedPostIds.includes(lastUnsaved.id)) {
+      updateUserProfile({ savedPosts: [lastUnsaved.id, ...savedPostIds] });
+    }
+    setLastUnsaved(null);
+  };
+
+  const focusCommentInput = (postId: string) => {
+    const el = commentInputRefs.current[postId];
+    if (el) {
+      el.focus();
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   };
 
   const handleOpenProfile = (user: User) => {
@@ -155,6 +182,20 @@ export function SavedPostsPage() {
           </div>
         </div>
       </div>
+
+      {lastUnsaved && (
+        <div className="bg-slate-900 dark:bg-slate-800 text-white rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 text-xs shadow-sm">
+          <span>Removed {lastUnsaved.title}&apos;s post from Saved.</span>
+          <button
+            type="button"
+            onClick={handleUndoUnsave}
+            className="inline-flex items-center gap-1 font-bold text-blue-400 hover:text-blue-300 cursor-pointer shrink-0"
+          >
+            <RotateCcw size={13} />
+            Undo
+          </button>
+        </div>
+      )}
 
       {savedPostsList.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl p-12 text-center shadow-2xs border border-slate-200/80 dark:border-slate-800 space-y-2">
@@ -238,7 +279,7 @@ export function SavedPostsPage() {
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() => handleUnsave(post.id)}
+                      onClick={() => handleUnsave(post)}
                       className="flex items-center gap-1 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-rose-600 dark:hover:text-rose-400 px-2.5 py-1.5 rounded-xl bg-blue-50 dark:bg-slate-800 transition-colors cursor-pointer"
                       title="Remove from Saved"
                     >
@@ -303,6 +344,7 @@ export function SavedPostsPage() {
                   />
                   <button
                     type="button"
+                    onClick={() => focusCommentInput(post.id)}
                     className="flex items-center justify-center gap-2 py-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-sm cursor-pointer transition-colors"
                   >
                     <MessageCircle size={17} /> Comment
@@ -322,16 +364,28 @@ export function SavedPostsPage() {
                 </div>
 
                 <div className="p-3 space-y-2 bg-slate-50/60 dark:bg-slate-950/40 rounded-b-2xl">
-                  <form onSubmit={(e) => handleCommentSubmit(post.id, e)} className="flex gap-2">
+                  <form onSubmit={(e) => handleCommentSubmit(post.id, e)} className="flex items-center gap-2">
                     <input
+                      ref={(el) => {
+                        commentInputRefs.current[post.id] = el;
+                      }}
                       type="text"
                       placeholder="Write a comment..."
                       value={commentInputs[post.id] || ''}
                       onChange={(e) =>
                         setCommentInputs((prev) => ({ ...prev, [post.id]: e.target.value }))
                       }
-                      className="flex-1 bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-3.5 py-1.5 rounded-full text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
+                      className="flex-1 bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 px-3.5 py-2 rounded-full text-xs text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500/30"
                     />
+                    {(commentInputs[post.id] || '').trim() && (
+                      <button
+                        type="submit"
+                        aria-label="Send comment"
+                        className="w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+                      >
+                        <Send size={13} />
+                      </button>
+                    )}
                   </form>
                   {postComments.map((c) => {
                     const cLikes = c.likes || [];

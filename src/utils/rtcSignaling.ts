@@ -1,13 +1,39 @@
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  // Public TURN relay fallbacks so cross-network (Wi-Fi <-> 4G/5G cellular) video calls connect reliably
+  {
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
+  },
+];
+
+const envTurnUrl = typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_TURN_URL as string | undefined) : undefined;
+const envTurnUser = typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_TURN_USERNAME as string | undefined) : undefined;
+const envTurnPass = typeof import.meta !== 'undefined' ? (import.meta.env?.VITE_TURN_CREDENTIAL as string | undefined) : undefined;
+
 export const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-  iceCandidatePoolSize: 4,
+  iceServers: envTurnUrl
+    ? [
+        ...DEFAULT_ICE_SERVERS,
+        {
+          urls: envTurnUrl,
+          ...(envTurnUser ? { username: envTurnUser } : {}),
+          ...(envTurnPass ? { credential: envTurnPass } : {}),
+        },
+      ]
+    : DEFAULT_ICE_SERVERS,
+  iceCandidatePoolSize: 6,
+  bundlePolicy: 'max-bundle',
+  rtcpMuxPolicy: 'require',
+  iceTransportPolicy: 'all',
 };
 
 export interface RTCSignalBase {
@@ -35,6 +61,18 @@ class RTCSignalingClient {
   private storageHandler: ((e: StorageEvent) => void) | null = null;
   private visibilityHandler: (() => void) | null = null;
   private reconnectAttempts = 0;
+  private lastWsActivityAt = 0;
+  private highPriorityMode = false;
+
+  public setActiveCallMode(active: boolean) {
+    this.highPriorityMode = active;
+    if (active && this.userId) {
+      void this.pollOnce();
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        this.connectWebSocket();
+      }
+    }
+  }
 
   public start(userId: string) {
     if (!userId) {
@@ -47,6 +85,7 @@ class RTCSignalingClient {
     this.stop();
     this.userId = userId;
     this.reconnectAttempts = 0;
+    this.lastWsActivityAt = 0;
 
     if (typeof BroadcastChannel !== 'undefined') {
       try {
@@ -84,16 +123,21 @@ class RTCSignalingClient {
     this.connectWebSocket();
     void this.pollOnce();
 
-    // Poll periodically as fallback when WS is sleeping or reconnecting on mobile networks
+    // Poll reliably during active calls or whenever WS hasn't confirmed activity recently
     this.pollTimer = window.setInterval(() => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      const wsHealthy =
+        this.ws &&
+        this.ws.readyState === WebSocket.OPEN &&
+        Date.now() - this.lastWsActivityAt < 18000;
+      if (this.highPriorityMode || !wsHealthy) {
         void this.pollOnce();
       }
-    }, 1200);
+    }, 1100);
   }
 
   public stop() {
     this.userId = '';
+    this.highPriorityMode = false;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -172,17 +216,14 @@ class RTCSignalingClient {
       }
     }
 
-    // 3. HTTP fallback when WebSocket isn't open (or for invites/offers/answers to ensure delivery)
-    if (
-      !sentViaWs ||
-      enriched.type === 'call-invite' ||
-      enriched.type === 'call-answer' ||
-      enriched.type === 'call-end' ||
-      enriched.type === 'call-reject' ||
+    // 3. HTTP fallback for call & live signaling so half-open mobile sockets never drop ICE/SDP/invites
+    const isReliableSignal =
+      enriched.type.startsWith('call-') ||
       enriched.type === 'live-watch-request' ||
       enriched.type === 'live-offer' ||
-      enriched.type === 'live-answer'
-    ) {
+      enriched.type === 'live-answer';
+
+    if (!sentViaWs || isReliableSignal) {
       void fetch('/api/calls/signal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -211,6 +252,7 @@ class RTCSignalingClient {
           return;
         }
         this.reconnectAttempts = 0;
+        this.lastWsActivityAt = Date.now();
         if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
         this.pingTimer = window.setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
@@ -220,11 +262,12 @@ class RTCSignalingClient {
               // Ignore ping failure
             }
           }
-        }, 20000);
+        }, 12000);
         void this.pollOnce();
       };
 
       ws.onmessage = (event) => {
+        this.lastWsActivityAt = Date.now();
         try {
           const parsed = JSON.parse(String(event.data)) as {
             type?: string;

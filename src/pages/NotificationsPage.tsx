@@ -8,6 +8,7 @@ import {
   UserCheck,
   Trash2,
   MessageSquare,
+  Radio,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from '../components/Avatar';
@@ -27,6 +28,7 @@ export function NotificationsPage() {
     setActiveConversationId,
     setSelectedProfileUser,
     setActiveTab,
+    openLiveStream,
   } = useAuth();
 
   const [filter, setFilter] = useState<NotifFilter>('all');
@@ -68,6 +70,8 @@ export function NotificationsPage() {
       }
     } else if (notif.type === 'friend_request' || notif.type === 'friend_accept') {
       setActiveTab('friends');
+    } else if (notif.type === 'live') {
+      openLiveStream(notif.targetId);
     } else if (notif.type === 'like' || notif.type === 'comment') {
       setActiveTab('home');
     }
@@ -113,6 +117,13 @@ export function NotificationsPage() {
       return (
         <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center border-2 border-white dark:border-slate-900">
           <UserPlus size={10} />
+        </span>
+      );
+    }
+    if (type === 'live') {
+      return (
+        <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white flex items-center justify-center border-2 border-white dark:border-slate-900">
+          <Radio size={10} />
         </span>
       );
     }

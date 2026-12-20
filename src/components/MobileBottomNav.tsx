@@ -1,9 +1,51 @@
 import React from 'react';
-import { Home, Users, PlusSquare, MessageCircle, Film } from 'lucide-react';
+import { Home, Users, PlusSquare, MessageCircle, LayoutGrid } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { canViewLiveStream, useLiveStreams } from '../utils/liveStore';
 
-export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => void }) {
-  const { activeTab, setActiveTab, setSelectedProfileUser, refreshHomeFeed, unreadMessagesCount, currentUser } = useAuth();
+interface MobileBottomNavProps {
+  onOpenCreatePost: () => void;
+  onOpenMenu: () => void;
+  isMenuOpen?: boolean;
+}
+
+const HUB_TABS = new Set([
+  'reels',
+  'live',
+  'groups',
+  'pages',
+  'marketplace',
+  'events',
+  'saved',
+  'notifications',
+  'beta-ai',
+  'settings',
+  'admin',
+]);
+
+export function MobileBottomNav({
+  onOpenCreatePost,
+  onOpenMenu,
+  isMenuOpen = false,
+}: MobileBottomNavProps) {
+  const {
+    activeTab,
+    setActiveTab,
+    setSelectedProfileUser,
+    refreshHomeFeed,
+    unreadMessagesCount,
+    notifications,
+    currentUser,
+  } = useAuth();
+
+  const liveStreams = useLiveStreams();
+  const activeLivesCount = liveStreams.filter(
+    (s) => s.status === 'live' && canViewLiveStream(s, currentUser)
+  ).length;
+  const unreadNotifs = notifications.filter(
+    (n) => n.userId === currentUser.id && !n.read
+  ).length;
+  const menuBadge = unreadNotifs + activeLivesCount;
 
   const items = [
     {
@@ -11,6 +53,7 @@ export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => 
       label: 'Home',
       icon: Home,
       badge: 0,
+      isActive: !isMenuOpen && activeTab === 'home',
       onClick: () => {
         void refreshHomeFeed();
       },
@@ -20,6 +63,7 @@ export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => 
       label: 'Friends',
       icon: Users,
       badge: currentUser.friendRequests.length,
+      isActive: !isMenuOpen && activeTab === 'friends',
       onClick: () => {
         setActiveTab('friends');
         setSelectedProfileUser(null);
@@ -30,28 +74,28 @@ export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => 
       label: 'Post',
       icon: PlusSquare,
       badge: 0,
-      onClick: onOpenCreatePost,
       isCreate: true,
+      isActive: false,
+      onClick: onOpenCreatePost,
     },
     {
       id: 'messenger',
       label: 'Chat',
       icon: MessageCircle,
       badge: unreadMessagesCount,
+      isActive: !isMenuOpen && activeTab === 'messenger',
       onClick: () => {
         setActiveTab('messenger');
         setSelectedProfileUser(null);
       },
     },
     {
-      id: 'reels',
-      label: 'Reels',
-      icon: Film,
-      badge: 0,
-      onClick: () => {
-        setActiveTab('reels');
-        setSelectedProfileUser(null);
-      },
+      id: 'menu',
+      label: 'Menu',
+      icon: LayoutGrid,
+      badge: menuBadge,
+      isActive: isMenuOpen || HUB_TABS.has(activeTab),
+      onClick: onOpenMenu,
     },
   ];
 
@@ -62,7 +106,6 @@ export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => 
     >
       {items.map((item) => {
         const Icon = item.icon;
-        const isActive = !item.isCreate && activeTab === item.id;
         return (
           <button
             key={item.id}
@@ -71,20 +114,20 @@ export function MobileBottomNav({ onOpenCreatePost }: { onOpenCreatePost: () => 
             className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-xl transition-colors cursor-pointer ${
               item.isCreate
                 ? 'text-blue-600 dark:text-blue-400'
-                : isActive
+                : item.isActive
                 ? 'text-blue-600 dark:text-blue-400'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             <div className="relative">
-              <Icon size={item.isCreate ? 22 : 20} strokeWidth={isActive || item.isCreate ? 2.4 : 2} />
+              <Icon size={item.isCreate ? 22 : 20} strokeWidth={item.isActive || item.isCreate ? 2.4 : 2} />
               {item.badge > 0 && (
                 <span className="absolute -top-1.5 -right-2 bg-rose-600 text-white text-[10px] min-w-4 h-4 px-1 rounded-full flex items-center justify-center font-bold tabular-nums">
                   {item.badge > 9 ? '9+' : item.badge}
                 </span>
               )}
             </div>
-            <span className={`text-[10px] tracking-tight leading-none ${isActive ? 'font-bold' : 'font-medium'}`}>
+            <span className={`text-[10px] tracking-tight leading-none ${item.isActive ? 'font-bold' : 'font-medium'}`}>
               {item.label}
             </span>
           </button>
