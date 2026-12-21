@@ -28,6 +28,7 @@ import {
   ShieldBan,
   ShieldCheck,
   Film,
+  ArrowLeft,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCall } from '../context/CallContext';
@@ -104,12 +105,19 @@ export function MessengerPage() {
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRafRef = useRef<number | null>(null);
   const recordingActionRef = useRef<'cancel' | 'preview' | 'send'>('preview');
+  const hasAutoSelectedRef = useRef(false);
 
-  // Default to first conversation if none active
+  // Default to first conversation once on desktop only so mobile users start cleanly on the full-width Chats list
   useEffect(() => {
-    if (!activeConversationId && conversations.length > 0) {
+    if (hasAutoSelectedRef.current) return;
+    if (activeConversationId) {
+      hasAutoSelectedRef.current = true;
+      return;
+    }
+    if (conversations.length > 0 && window.innerWidth >= 768) {
       const myConvs = conversations.filter(c => c.participantIds.includes(currentUser.id));
       if (myConvs.length > 0) {
+        hasAutoSelectedRef.current = true;
         setActiveConversationId(myConvs[0].id);
       }
     }
@@ -552,7 +560,7 @@ export function MessengerPage() {
   const hasAttachment = Boolean(imagePreview || audioAttachment || videoAttachment);
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] bg-white dark:bg-gray-900">
+    <div className="flex h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-3.5rem)] w-full min-w-0 bg-white dark:bg-gray-900 overflow-hidden relative">
       {/* Hidden File Inputs for Photos, Videos, and Music/Audio */}
       <input
         ref={photoInputRef}
@@ -576,8 +584,12 @@ export function MessengerPage() {
         className="hidden"
       />
 
-      {/* Left Conversation List Sidebar */}
-      <div className="w-80 border-r border-gray-200 dark:border-gray-800 flex flex-col shrink-0">
+      {/* Left Conversation List Sidebar (full-width on mobile when no chat is open) */}
+      <div
+        className={`${
+          activeConv && otherParticipantInfo ? 'hidden md:flex' : 'flex'
+        } w-full md:w-80 border-r border-gray-200 dark:border-gray-800 flex-col shrink-0 min-w-0`}
+      >
         <div className="p-4 border-b border-gray-200 dark:border-gray-800">
           <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-3">Chats</h2>
           <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-800 px-3 py-2 rounded-full">
@@ -656,7 +668,7 @@ export function MessengerPage() {
       {/* Right Chat Window with Drag & Drop Photo + Music/Audio Support */}
       {activeConv && otherParticipantInfo ? (
         <div
-          className="relative flex-1 flex flex-col h-full bg-gray-50 dark:bg-gray-950"
+          className="relative flex-1 min-w-0 flex flex-col h-full bg-gray-50 dark:bg-gray-950"
           onDragEnter={handleDragEnter}
           onDragLeave={handleDragLeave}
           onDragOver={handleDragOver}
@@ -674,33 +686,48 @@ export function MessengerPage() {
           )}
 
           {/* Chat Header */}
-          <div className="px-6 py-3 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between shadow-xs">
-            <div
-              onClick={() => {
-                if (otherParticipantUser) {
-                  setSelectedProfileUser(otherParticipantUser);
-                  setActiveTab('profile');
-                }
-              }}
-              className={`flex items-center gap-3 ${otherParticipantUser ? 'cursor-pointer group' : ''}`}
-            >
+          <div className="px-2.5 sm:px-6 py-2.5 sm:py-3 bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between gap-2 shadow-xs shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) stopRecording('cancel');
+                  setShowInfoDrawer(false);
+                  setActiveConversationId(null);
+                }}
+                aria-label="Back to chats"
+                title="Back to chats"
+                className="md:hidden w-9 h-9 rounded-full flex items-center justify-center text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 shrink-0 cursor-pointer"
+              >
+                <ArrowLeft size={20} />
+              </button>
+              <div
+                onClick={() => {
+                  if (otherParticipantUser) {
+                    setSelectedProfileUser(otherParticipantUser);
+                    setActiveTab('profile');
+                  }
+                }}
+                className={`flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 ${otherParticipantUser ? 'cursor-pointer group' : ''}`}
+              >
               <div className="relative">
                 <Avatar src={otherParticipantInfo.avatar} alt={otherParticipantInfo.name} className="w-10 h-10 rounded-full" />
                 {otherParticipantInfo.isOnline && (
                   <div className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 rounded-full border-2 border-white dark:border-gray-900" />
                 )}
               </div>
-              <div>
-                <h4 className="font-bold text-sm text-gray-900 dark:text-white group-hover:underline">
+              <div className="min-w-0">
+                <h4 className="font-bold text-sm text-gray-900 dark:text-white group-hover:underline truncate">
                   {otherParticipantInfo.name}
                 </h4>
                 <p className="text-[10px] text-green-500 font-semibold">
                   {otherParticipantInfo.isOnline ? 'Active Now' : 'Offline'}
                 </p>
               </div>
+              </div>
             </div>
 
-            <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+            <div className="flex items-center gap-0.5 sm:gap-2 text-blue-600 dark:text-blue-400 shrink-0">
               <button
                 type="button"
                 onClick={() => handleStartCall('audio')}
@@ -1364,7 +1391,7 @@ export function MessengerPage() {
           ) : (
             <form
               onSubmit={handleSend}
-              className="p-3.5 bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-800 flex items-center gap-1.5 sm:gap-2"
+              className="p-2 sm:p-3.5 bg-white dark:bg-gray-900 border-t border-gray-200 dark:border-gray-800 flex items-center gap-1 sm:gap-2 shrink-0"
             >
               {/* Files Attachment Menu (Photo, Music/Audio, Voice Chat) */}
               <div className="relative" ref={filesMenuRef}>
@@ -1459,7 +1486,7 @@ export function MessengerPage() {
                 type="button"
                 onClick={() => photoInputRef.current?.click()}
                 disabled={isUploadingMedia}
-                className="p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-gray-800 rounded-full transition-all cursor-pointer disabled:opacity-50"
+                className="hidden min-[420px]:flex p-2 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-gray-800 rounded-full transition-all cursor-pointer disabled:opacity-50 shrink-0"
                 title="Send a photo from your device"
               >
                 <ImageIcon size={20} />
@@ -1469,7 +1496,7 @@ export function MessengerPage() {
                 type="button"
                 onClick={() => videoInputRef.current?.click()}
                 disabled={isUploadingMedia}
-                className="p-2 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-gray-800 rounded-full transition-all cursor-pointer disabled:opacity-50"
+                className="hidden sm:flex p-2 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-gray-800 rounded-full transition-all cursor-pointer disabled:opacity-50 shrink-0"
                 title="Send a video from your device"
               >
                 <Film size={20} />
@@ -1522,14 +1549,14 @@ export function MessengerPage() {
           )}
         </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center text-gray-400">
+        <div className="hidden md:flex flex-1 items-center justify-center text-gray-400">
           Select a conversation to start chatting.
         </div>
       )}
 
-      {/* Right Conversation Info Drawer */}
+      {/* Right Conversation Info Drawer (full-screen sheet on mobile, docked sidebar on desktop) */}
       {showInfoDrawer && activeConv && otherParticipantInfo && (
-        <aside className="w-72 sm:w-80 border-l border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 h-full overflow-y-auto shrink-0 flex flex-col">
+        <aside className="fixed inset-0 z-50 w-full md:static md:w-80 md:z-auto border-l border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-900 h-full overflow-y-auto shrink-0 flex flex-col pb-[env(safe-area-inset-bottom)] md:pb-0">
           <div className="px-4 py-3 border-b border-gray-200 dark:border-gray-800 flex items-center justify-between">
             <h4 className="font-bold text-sm text-gray-900 dark:text-white">Conversation Info</h4>
             <button

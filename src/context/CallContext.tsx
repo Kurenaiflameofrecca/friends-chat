@@ -108,6 +108,8 @@ interface CallContextType {
   isMediaConnected: boolean;
   isMuted: boolean;
   isCameraOff: boolean;
+  cameraFacing: 'user' | 'environment';
+  isSwitchingCamera: boolean;
   peerMuted: boolean;
   peerCameraOff: boolean;
   isScreenSharing: boolean;
@@ -126,6 +128,7 @@ interface CallContextType {
   endCall: () => void;
   toggleMute: () => void;
   toggleCamera: () => Promise<void>;
+  switchCamera: () => Promise<void>;
   retryMedia: () => Promise<void>;
   toggleScreenShare: () => Promise<void>;
   startWhiteboardMode: () => void;
@@ -158,6 +161,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const [isMediaConnected, setIsMediaConnected] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isCameraOff, setIsCameraOff] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [isSwitchingCamera, setIsSwitchingCamera] = useState(false);
   const [peerMuted, setPeerMuted] = useState(false);
   const [peerCameraOff, setPeerCameraOff] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
@@ -190,6 +195,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   const durationIntervalRef = useRef<number | null>(null);
   const isInitiatorRef = useRef(false);
   const hasLoggedCallRef = useRef(false);
+  const cameraFacingRef = useRef<'user' | 'environment'>('user');
 
   // Refs synced to latest state for async signaling handlers
   const statusRef = useRef<CallStatus>('idle');
@@ -562,6 +568,9 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     setIsMediaConnected(false);
     setIsMuted(false);
     setIsCameraOff(false);
+    setCameraFacing('user');
+    cameraFacingRef.current = 'user';
+    setIsSwitchingCamera(false);
     setPeerMuted(false);
     setPeerCameraOff(false);
     setIsScreenSharing(false);
@@ -627,7 +636,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: audioConstraints,
-        video: type === 'video' ? { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } : false,
+        video: type === 'video' ? { facingMode: { ideal: cameraFacingRef.current }, width: { ideal: 1280 }, height: { ideal: 720 } } : false,
       });
       setIsMuted(stream.getAudioTracks().length === 0);
       setIsCameraOff(type !== 'video' || stream.getVideoTracks().length === 0);
@@ -1296,7 +1305,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       if (navigator.mediaDevices?.getUserMedia) {
         try {
           const camStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+            video: { facingMode: { ideal: cameraFacingRef.current }, width: { ideal: 1280 }, height: { ideal: 720 } },
           });
           const newTrack = camStream.getVideoTracks()[0];
           if (newTrack) {
@@ -1354,6 +1363,161 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
       });
     }
   }, [currentUser.id, isCameraOff, isMuted, renegotiateConnection, sendSignal]);
+
+  const switchCamera = useCallback(async () => {
+    if (isSwitchingCamera || isScreenSharing || isWhiteboardSharing) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setMediaNotice('Camera switching is not supported on this device.');
+      return;
+    }
+
+    const prevFacing = cameraFacingRef.current;
+    const nextFacing: 'user' | 'environment' = prevFacing === 'user' ? 'environment' : 'user';
+    const currentStream = localStreamRef.current;
+    const audioTracks = currentStream?.getAudioTracks() || [];
+    const oldVideoTracks = currentStream?.getVideoTracks() || [];
+    const oldDeviceId = oldVideoTracks[0]?.getSettings?.().deviceId;
+
+    setIsSwitchingCamera(true);
+    setMediaNotice('');
+
+    // Stop current video track first so mobile devices that only allow one active lens can open the other one
+    oldVideoTracks.forEach((t) => t.stop());
+
+    let newCamStream: MediaStream | null = null;
+    try {
+      try {
+        newCamStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: { exact: nextFacing },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+        });
+      } catch {
+        // Fallback: enumerate video devices and select the opposite lens by label or deviceId
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const videoDevices = devices.filter((d) => d.kind === 'videoinput');
+          const matchPattern =
+            nextFacing === 'environment'
+              ? /back|rear|environment|world|main/i
+              : /front|user|face|selfie/i;
+          const byLabel = videoDevices.find(
+            (d) => d.deviceId !== oldDeviceId && matchPattern.test(d.label)
+          );
+          const byOtherId = videoDevices.find((d) => d.deviceId && d.deviceId !== oldDeviceId);
+          const chosen = byLabel || byOtherId;
+          if (chosen?.deviceId) {
+            newCamStream = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: {
+                deviceId: { exact: chosen.deviceId },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+            });
+          } else {
+            newCamStream = await navigator.mediaDevices.getUserMedia({
+              audio: false,
+              video: {
+                facingMode: { ideal: nextFacing },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+            });
+          }
+        } catch {
+          newCamStream = null;
+        }
+      }
+
+      if (!newCamStream || newCamStream.getVideoTracks().length === 0) {
+        // Restore previous camera so user is never stuck with a black video feed
+        try {
+          const restore = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: oldDeviceId
+              ? { deviceId: { exact: oldDeviceId } }
+              : { facingMode: { ideal: prevFacing } },
+          });
+          const restoredTrack = restore.getVideoTracks()[0];
+          if (restoredTrack) {
+            const restoredStream = new MediaStream([...audioTracks, restoredTrack]);
+            localStreamRef.current = restoredStream;
+            setLocalStream(restoredStream);
+            const videoTrans = pcRef.current
+              ?.getTransceivers()
+              .find((t) => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video');
+            if (videoTrans) {
+              await videoTrans.sender.replaceTrack(restoredTrack).catch(() => {});
+            }
+          }
+        } catch {
+          // Ignore restore failure
+        }
+        setMediaNotice('Could not switch camera — check if this device has both front and rear cameras.');
+        return;
+      }
+
+      const newTrack = newCamStream.getVideoTracks()[0];
+      const detectedFacing = newTrack.getSettings?.().facingMode;
+      const resolvedFacing: 'user' | 'environment' =
+        detectedFacing === 'environment' || detectedFacing === 'user' ? detectedFacing : nextFacing;
+
+      cameraFacingRef.current = resolvedFacing;
+      setCameraFacing(resolvedFacing);
+
+      const updatedStream = new MediaStream([...audioTracks, newTrack]);
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setIsCameraOff(false);
+      setCallType('video');
+
+      if (pcRef.current && pcRef.current.signalingState !== 'closed') {
+        const videoTrans = pcRef.current
+          .getTransceivers()
+          .find((t) => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video');
+        if (videoTrans) {
+          await videoTrans.sender.replaceTrack(newTrack).catch(() => {});
+          if (videoTrans.direction !== 'sendrecv') {
+            videoTrans.direction = 'sendrecv';
+            if (callIdRef.current && peerRef.current) {
+              await renegotiateConnection(callIdRef.current, peerRef.current.id);
+            }
+          }
+        } else {
+          pcRef.current.addTrack(newTrack, updatedStream);
+          if (callIdRef.current && peerRef.current) {
+            await renegotiateConnection(callIdRef.current, peerRef.current.id);
+          }
+        }
+      }
+
+      if (callIdRef.current && peerRef.current) {
+        sendSignal({
+          type: 'call-media-state',
+          callId: callIdRef.current,
+          fromUserId: currentUser.id,
+          toUserId: peerRef.current.id,
+          isMuted,
+          isCameraOff: false,
+          sentAt: Date.now(),
+        });
+      }
+    } finally {
+      setIsSwitchingCamera(false);
+    }
+  }, [
+    currentUser.id,
+    isMuted,
+    isScreenSharing,
+    isSwitchingCamera,
+    isWhiteboardSharing,
+    renegotiateConnection,
+    sendSignal,
+  ]);
 
   const stopScreenShare = useCallback(() => {
     if (screenStreamRef.current) {
@@ -1551,6 +1715,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         isMediaConnected,
         isMuted,
         isCameraOff,
+        cameraFacing,
+        isSwitchingCamera,
         peerMuted,
         peerCameraOff,
         isScreenSharing,
@@ -1569,6 +1735,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         endCall,
         toggleMute,
         toggleCamera,
+        switchCamera,
         retryMedia,
         toggleScreenShare,
         startWhiteboardMode,

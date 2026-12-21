@@ -147,7 +147,7 @@ export function ChatAudioPlayer({ audio, isMe = false, compact = false }: ChatAu
   const mutedTextClass = isMe ? 'text-blue-100/90' : 'text-gray-500 dark:text-gray-400';
 
   return (
-    <div className={`flex flex-col ${compact ? 'min-w-[200px]' : isMusic ? 'min-w-[240px] max-w-[300px]' : 'min-w-[220px] max-w-[270px]'}`}>
+    <div className={`flex flex-col max-w-full ${compact ? 'min-w-[175px] sm:min-w-[200px]' : isMusic ? 'min-w-[190px] sm:min-w-[240px] max-w-[min(300px,72vw)]' : 'min-w-[185px] sm:min-w-[220px] max-w-[min(270px,72vw)]'}`}>
       {resolvedUrl && (
         <audio
           ref={audioRef}

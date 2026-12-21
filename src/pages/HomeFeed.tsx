@@ -273,7 +273,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: Creat
                       if (!isConfirming) openLiveStream(s.id);
                     }
                   }}
-                  className="relative flex items-center gap-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-xs border border-white/20 rounded-xl p-2 pr-9 text-left transition-all cursor-pointer shrink-0 min-w-[235px] max-w-[300px]"
+                  className="relative flex items-center gap-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-xs border border-white/20 rounded-xl p-2 pr-9 text-left transition-all cursor-pointer shrink-0 min-w-[215px] max-w-[82vw] sm:max-w-[300px]"
                 >
                   <div className="relative shrink-0">
                     <Avatar

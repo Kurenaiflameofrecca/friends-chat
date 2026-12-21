@@ -554,7 +554,7 @@ export function BetaAIPage() {
   };
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] max-w-6xl mx-auto flex bg-white dark:bg-slate-900 border-x border-slate-200/80 dark:border-slate-800 overflow-hidden relative">
+    <div className="h-[calc(100dvh-7rem-env(safe-area-inset-bottom))] md:h-[calc(100dvh-3.5rem)] w-full max-w-6xl mx-auto flex bg-white dark:bg-slate-900 border-x border-slate-200/80 dark:border-slate-800 overflow-hidden relative min-w-0">
       {/* Hidden File Input */}
       <input
         ref={fileInputRef}

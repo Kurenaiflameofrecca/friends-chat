@@ -15,6 +15,7 @@ import {
   PenTool,
   Volume2,
   RefreshCw,
+  SwitchCamera,
 } from 'lucide-react';
 import { useCall } from '../context/CallContext';
 import { Avatar } from './Avatar';
@@ -36,6 +37,8 @@ export function CallModal() {
     isMediaConnected,
     isMuted,
     isCameraOff,
+    cameraFacing,
+    isSwitchingCamera,
     peerMuted,
     peerCameraOff,
     isScreenSharing,
@@ -53,6 +56,7 @@ export function CallModal() {
     endCall,
     toggleMute,
     toggleCamera,
+    switchCamera,
     retryMedia,
     toggleScreenShare,
     startWhiteboardMode,
@@ -517,14 +521,14 @@ export function CallModal() {
 
             {/* Local Camera / Self PiP Preview */}
             {!isWhiteboardSharing && (
-              <div className="absolute bottom-24 right-4 w-32 sm:w-44 aspect-[3/4] sm:aspect-video rounded-2xl overflow-hidden bg-gray-800 border-2 border-white/25 shadow-2xl flex items-center justify-center">
+              <div className="absolute bottom-20 sm:bottom-24 right-3 sm:right-4 w-24 sm:w-44 aspect-[3/4] sm:aspect-video rounded-2xl overflow-hidden bg-gray-800 border-2 border-white/25 shadow-2xl flex items-center justify-center">
                 {hasLocalVideo ? (
                   <video
                     ref={localVideoRef}
                     autoPlay
                     playsInline
                     muted
-                    className={`w-full h-full object-cover ${isSharingMedia ? '' : '-scale-x-100'}`}
+                    className={`w-full h-full object-cover ${isSharingMedia || cameraFacing === 'environment' ? '' : '-scale-x-100'}`}
                   />
                 ) : (
                   <div className="flex flex-col items-center gap-1 text-gray-400 p-2 text-center">
@@ -532,71 +536,105 @@ export function CallModal() {
                     <span className="text-[10px] font-medium">Camera Off</span>
                   </div>
                 )}
-                <span className="absolute bottom-1.5 left-2 px-1.5 py-0.5 rounded bg-black/60 text-[10px] font-semibold">
-                  {isScreenSharing ? 'Screen' : 'You'} {isMuted ? '(Muted)' : ''}
+                <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-[10px] font-semibold">
+                  {isScreenSharing
+                    ? 'Screen'
+                    : cameraFacing === 'environment'
+                    ? 'Rear'
+                    : 'Front'}{' '}
+                  {isMuted ? '(M)' : ''}
                 </span>
+                {!isSharingMedia && (callType === 'video' || hasLocalVideo) && (
+                  <button
+                    type="button"
+                    onClick={() => void switchCamera()}
+                    disabled={isSwitchingCamera}
+                    className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center transition-colors cursor-pointer disabled:opacity-60"
+                    title={cameraFacing === 'user' ? 'Switch to Rear camera' : 'Switch to Front camera'}
+                    aria-label={cameraFacing === 'user' ? 'Switch to Rear camera' : 'Switch to Front camera'}
+                  >
+                    <SwitchCamera size={14} className={isSwitchingCamera ? 'animate-spin' : ''} />
+                  </button>
+                )}
               </div>
             )}
           </div>
 
           {/* Bottom Controls */}
-          <div className="absolute bottom-0 inset-x-0 z-20 px-6 py-5 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex items-center justify-center gap-3 sm:gap-4">
+          <div className="absolute bottom-0 inset-x-0 z-20 px-2.5 sm:px-6 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:py-5 bg-gradient-to-t from-black/90 via-black/60 to-transparent flex items-center justify-center gap-2 sm:gap-4">
             <button
               type="button"
               onClick={toggleMute}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
                 isMuted
                   ? 'bg-white text-gray-900'
                   : 'bg-white/15 hover:bg-white/25 text-white border border-white/15'
               }`}
               title={isMuted ? 'Unmute microphone' : 'Mute microphone'}
             >
-              {isMuted ? <MicOff size={20} /> : <Mic size={20} />}
+              {isMuted ? <MicOff size={19} /> : <Mic size={19} />}
             </button>
 
             <button
               type="button"
               onClick={() => void toggleCamera()}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
                 isCameraOff
                   ? 'bg-white text-gray-900'
                   : 'bg-white/15 hover:bg-white/25 text-white border border-white/15'
               }`}
               title={isCameraOff ? 'Turn camera on' : 'Turn camera off'}
             >
-              {isCameraOff ? <VideoOff size={20} /> : <Video size={20} />}
+              {isCameraOff ? <VideoOff size={19} /> : <Video size={19} />}
             </button>
+
+            {!isSharingMedia && (callType === 'video' || hasLocalVideo) && (
+              <button
+                type="button"
+                onClick={() => void switchCamera()}
+                disabled={isSwitchingCamera}
+                className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg disabled:opacity-60 ${
+                  cameraFacing === 'environment'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-white/15 hover:bg-white/25 text-white border border-white/15'
+                }`}
+                title={cameraFacing === 'user' ? 'Switch to Rear camera' : 'Switch to Front camera'}
+                aria-label={cameraFacing === 'user' ? 'Switch to Rear camera' : 'Switch to Front camera'}
+              >
+                <SwitchCamera size={19} className={isSwitchingCamera ? 'animate-spin' : ''} />
+              </button>
+            )}
 
             <button
               type="button"
               onClick={() => void toggleScreenShare()}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
                 isScreenSharing
                   ? 'bg-blue-600 text-white'
                   : 'bg-white/15 hover:bg-white/25 text-white border border-white/15'
               }`}
               title={isScreenSharing ? 'Stop sharing screen' : 'Share screen'}
             >
-              <MonitorUp size={20} />
+              <MonitorUp size={19} />
             </button>
 
             <button
               type="button"
               onClick={() => (isWhiteboardSharing ? stopScreenShare() : startWhiteboardMode())}
-              className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
+              className={`w-10 h-10 sm:w-12 sm:h-12 rounded-full flex items-center justify-center transition-all cursor-pointer shadow-lg ${
                 isWhiteboardSharing
                   ? 'bg-blue-600 text-white'
                   : 'bg-white/15 hover:bg-white/25 text-white border border-white/15'
               }`}
               title={isWhiteboardSharing ? 'Stop whiteboard' : 'Share interactive whiteboard'}
             >
-              <PenTool size={19} />
+              <PenTool size={18} />
             </button>
 
             <button
               type="button"
               onClick={endCall}
-              className="w-14 h-12 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-all cursor-pointer shadow-lg hover:scale-105"
+              className="w-13 h-11 sm:w-14 sm:h-12 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center transition-all cursor-pointer shadow-lg hover:scale-105"
               title="End call"
             >
               <PhoneOff size={22} />

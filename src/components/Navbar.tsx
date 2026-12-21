@@ -103,15 +103,17 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
           </span>
         </div>
 
-        {/* Search Input Bar */}
+        {/* Search Input Bar (compact icon button on narrow phones so top bar never crowds) */}
         <button
           type="button"
           onClick={onOpenSearch}
-          className="flex items-center justify-between gap-2 bg-slate-100 dark:bg-slate-800/90 px-3 sm:px-3.5 py-2 rounded-full cursor-pointer hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors flex-1 max-w-[190px] sm:flex-none sm:w-56 lg:w-64 text-slate-500 dark:text-slate-400 min-w-0"
+          aria-label="Search"
+          title="Search"
+          className="flex items-center justify-center sm:justify-between gap-2 bg-slate-100 dark:bg-slate-800/90 w-9 h-9 sm:w-56 lg:w-64 sm:h-auto sm:px-3.5 sm:py-2 rounded-full cursor-pointer hover:bg-slate-200/80 dark:hover:bg-slate-700/80 transition-colors text-slate-500 dark:text-slate-400 shrink-0"
         >
           <span className="flex items-center gap-2 min-w-0">
-            <Search size={15} className="text-slate-400 shrink-0" />
-            <span className="text-xs sm:text-sm truncate">Search...</span>
+            <Search size={16} className="text-slate-500 dark:text-slate-400 shrink-0" />
+            <span className="hidden sm:inline text-sm truncate">Search...</span>
           </span>
           <kbd className="hidden sm:inline-block text-[10px] font-semibold text-slate-400 dark:text-slate-500 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0">
             ⌘K
@@ -235,7 +237,7 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
             setActiveTab('beta-ai');
             setSelectedProfileUser(null);
           }}
-          className={`h-9 sm:h-10 px-2.5 sm:px-3 rounded-full flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
+          className={`h-9 w-9 sm:w-auto sm:h-10 sm:px-3 rounded-full flex items-center justify-center gap-1.5 text-xs font-bold transition-colors cursor-pointer shrink-0 ${
             activeTab === 'beta-ai'
               ? 'bg-indigo-600 text-white shadow-xs'
               : 'bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60'
@@ -243,7 +245,7 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
           title="Open Beta AI"
           aria-label="Open Beta AI"
         >
-          <Sparkles size={15} />
+          <Sparkles size={16} />
           <span className="hidden sm:inline">Beta AI</span>
         </button>
 
@@ -284,7 +286,7 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
 
           {/* Notifications Dropdown */}
           {showNotifMenu && (
-            <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-1rem)] bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 z-50 max-h-96 overflow-y-auto">
+            <div className="fixed sm:absolute right-2 sm:right-0 left-2 sm:left-auto top-[3.75rem] sm:top-auto sm:mt-2 sm:w-80 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 z-50 max-h-[70dvh] sm:max-h-96 overflow-y-auto">
               <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-200 dark:border-slate-800">
                 <h3 className="font-display font-bold text-base text-slate-900 dark:text-white">
                   Notifications
@@ -390,7 +392,7 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
 
           {/* User Menu Dropdown */}
           {showUserMenu && (
-            <div className="absolute right-0 mt-2 w-72 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 z-50">
+            <div className="fixed sm:absolute right-2 sm:right-0 left-2 sm:left-auto top-[3.75rem] sm:top-auto sm:mt-2 sm:w-72 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 p-3 z-50 max-h-[80dvh] overflow-y-auto">
               <div
                 onClick={() => {
                   setSelectedProfileUser(currentUser);

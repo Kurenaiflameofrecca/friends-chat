@@ -52,18 +52,20 @@ function MainApp() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
+    <div className="min-h-dvh w-full max-w-[100vw] overflow-x-hidden bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
       <Navbar
         onOpenSearch={() => setIsSearchOpen(true)}
         onOpenMenu={() => setIsMobileMenuOpen(true)}
       />
 
-      <div className="flex justify-between max-w-[1600px] mx-auto">
+      <div className="flex justify-between w-full max-w-[1600px] mx-auto min-w-0">
         <Sidebar />
 
         <main
-          className={`flex-1 min-h-[calc(100vh-3.5rem)] overflow-y-auto ${
-            activeTab === 'beta-ai' ? 'pb-14 md:pb-0' : 'pb-16 md:pb-6'
+          className={`flex-1 min-w-0 w-full min-h-[calc(100dvh-3.5rem)] overflow-x-hidden ${
+            activeTab === 'messenger' || activeTab === 'beta-ai'
+              ? 'pb-[calc(3.5rem+env(safe-area-inset-bottom))] md:pb-0'
+              : 'pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-6'
           }`}
         >
           {activeTab === 'home' && <HomeFeed onOpenCreatePost={openCreatePost} />}
