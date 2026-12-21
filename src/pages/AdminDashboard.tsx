@@ -22,6 +22,7 @@ import {
   Palette,
   Send,
   UploadCloud,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
@@ -46,12 +47,14 @@ export function AdminDashboard() {
     resolveReport,
     setSelectedProfileUser,
     setActiveTab,
+    syncNow,
   } = useAuth();
   const reports = db.getReports();
   const isFounder = Boolean(currentUser.isFounder);
   const hasAccess = Boolean(currentUser.isFounder || currentUser.isAdmin);
 
   const [memberSearch, setMemberSearch] = useState('');
+  const [isSyncingUsers, setIsSyncingUsers] = useState(false);
   const [userToDelete, setUserToDelete] = useState<User | null>(null);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -76,16 +79,22 @@ export function AdminDashboard() {
     );
   }
 
-  const filteredUsers = users.filter((u) => {
-    if (!memberSearch.trim()) return true;
-    const q = memberSearch.toLowerCase();
-    return (
-      u.name.toLowerCase().includes(q) ||
-      u.username.toLowerCase().includes(q) ||
-      (u.email || '').toLowerCase().includes(q) ||
-      (u.phone || '').toLowerCase().includes(q)
-    );
-  });
+  const filteredUsers = users
+    .filter((u) => {
+      if (!memberSearch.trim()) return true;
+      const q = memberSearch.toLowerCase();
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        (u.email || '').toLowerCase().includes(q) ||
+        (u.phone || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      const founderDiff = Number(Boolean(b.isFounder)) - Number(Boolean(a.isFounder));
+      if (founderDiff !== 0) return founderDiff;
+      return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+    });
 
   const handleConfirmDeleteUser = () => {
     if (!userToDelete) return;
@@ -506,15 +515,34 @@ export function AdminDashboard() {
             <p className="text-xs text-gray-400">{users.length} accounts on platform</p>
           </div>
 
-          <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-800 px-3 py-2 rounded-xl w-full sm:w-64">
-            <Search size={15} className="text-gray-400 shrink-0" />
-            <input
-              type="text"
-              placeholder="Search user to manage..."
-              value={memberSearch}
-              onChange={(e) => setMemberSearch(e.target.value)}
-              className="w-full bg-transparent text-xs text-gray-900 dark:text-white outline-none placeholder-gray-400"
-            />
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-2 bg-gray-100 dark:bg-gray-800 px-3 py-2 rounded-xl flex-1 sm:w-64">
+              <Search size={15} className="text-gray-400 shrink-0" />
+              <input
+                type="text"
+                placeholder="Search user to manage..."
+                value={memberSearch}
+                onChange={(e) => setMemberSearch(e.target.value)}
+                className="w-full bg-transparent text-xs text-gray-900 dark:text-white outline-none placeholder-gray-400"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                if (isSyncingUsers) return;
+                setIsSyncingUsers(true);
+                try {
+                  await syncNow();
+                } finally {
+                  setIsSyncingUsers(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 text-xs font-semibold text-gray-700 dark:text-gray-200 transition-colors cursor-pointer shrink-0"
+              title="Sync latest accounts from server"
+            >
+              <RefreshCw size={14} className={isSyncingUsers ? 'animate-spin text-blue-600' : ''} />
+              Sync
+            </button>
           </div>
         </div>
 

@@ -11,6 +11,7 @@ import {
   Plus,
   Phone,
   Video,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCall } from '../context/CallContext';
@@ -32,17 +33,23 @@ export function FriendsPage() {
     setActiveTab,
     setActiveConversationId,
     setSelectedProfileUser,
+    syncNow,
   } = useAuth();
   const { startCall } = useCall();
 
   const [activeFilter, setActiveFilter] = useState<PeopleTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSyncing, setIsSyncing] = useState(false);
 
   const otherUsers = useMemo(
     () =>
       users
         .filter((u) => u.id !== currentUser.id)
-        .sort((a, b) => Number(Boolean(b.isFounder)) - Number(Boolean(a.isFounder))),
+        .sort((a, b) => {
+          const founderDiff = Number(Boolean(b.isFounder)) - Number(Boolean(a.isFounder));
+          if (founderDiff !== 0) return founderDiff;
+          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+        }),
     [users, currentUser.id]
   );
 
@@ -211,28 +218,48 @@ export function FriendsPage() {
               Connect with friends, accept requests, and follow creators.
             </p>
           </div>
-          <div className="relative w-full sm:w-72">
-            <Search
-              size={15}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-            />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search people or location..."
-              className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                title="Clear search"
-              >
-                <X size={15} />
-              </button>
-            )}
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:w-72">
+              <Search
+                size={15}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search people or location..."
+                className="w-full pl-9 pr-8 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  title="Clear search"
+                >
+                  <X size={15} />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                if (isSyncing) return;
+                setIsSyncing(true);
+                try {
+                  await syncNow();
+                } finally {
+                  setIsSyncing(false);
+                }
+              }}
+              title="Refresh people list"
+              aria-label="Refresh people list"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw size={14} className={isSyncing ? 'animate-spin text-blue-600' : ''} />
+              <span className="hidden sm:inline">Sync</span>
+            </button>
           </div>
         </div>
 

@@ -98,6 +98,7 @@ interface AuthContextType {
   isRefreshingFeed: boolean;
   feedRefreshNonce: number;
   refreshHomeFeed: () => Promise<void>;
+  syncNow: () => Promise<void>;
   canGoBack: boolean;
   goBack: () => void;
   darkMode: boolean;
@@ -502,6 +503,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         (u) => !serverById.has(u.id) && !allDeletedSet.has(u.id)
       );
 
+      // Reset version counter if server restarted with a lower version number
+      if (incomingVersion > 0 && incomingVersion < lastServerVersionRef.current) {
+        lastServerVersionRef.current = 0;
+      }
+
       // Only overwrite existing local user fields when the server has a newer version than last applied
       const isNewerServerSnapshot =
         incomingVersion > lastServerVersionRef.current || lastServerVersionRef.current === 0;
@@ -791,6 +797,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .catch(() => {}),
     ]);
   }, [applyServerSyncPayload, refreshData]);
+
+  const syncNow = useCallback(async () => {
+    await fetchServerSync();
+    refreshData(currentUserIdRef.current);
+  }, [fetchServerSync, refreshData]);
 
   const refreshHomeFeed = useCallback(async () => {
     setActiveTab('home');
@@ -1168,12 +1179,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       createdAt: new Date().toISOString()
     };
 
+    upsertLockRef.current = { user: newUser, until: Date.now() + 6000 };
     db.addUser(newUser);
     setUserPassword(newUser.id, cleanPass);
     rememberDeviceAccount(newUser.id);
     unhideDeviceAccount(newUser.id);
     await syncServerPassword(newUser.id, cleanPass);
     await pushServerUpsertUser(newUser);
+    // Double-check server sync shortly after in case of transient hiccup during registration
+    window.setTimeout(() => {
+      void pushServerUpsertUser(newUser);
+    }, 800);
 
     db.setCurrentUser(newUser.id);
     setUsers(db.getUsers());
@@ -2004,6 +2020,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isRefreshingFeed,
       feedRefreshNonce,
       refreshHomeFeed,
+      syncNow,
       canGoBack,
       goBack,
       darkMode,

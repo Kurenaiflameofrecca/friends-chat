@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
-import { QrCode, X, Copy, Check, Download, Smartphone, Globe } from 'lucide-react';
+import { QrCode, X, Copy, Check, Download, Smartphone, Globe, ExternalLink } from 'lucide-react';
 
 interface ShareQRModalProps {
   isOpen: boolean;
@@ -12,11 +12,16 @@ const RENDER_APP_URL = 'https://friends-chat-s20g.onrender.com';
 const SHARED_APP_URL = 'https://ais-pre-vflt22mf24ldagfgl2nulu-769684784254.asia-northeast1.run.app';
 
 export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
-  const [selectedPreset, setSelectedPreset] = useState<'render' | 'shared'>('render');
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const isOnRender = currentOrigin.includes('onrender.com');
+  const isOnDevEditor = currentOrigin.includes('ais-dev-');
+
+  const [selectedPreset, setSelectedPreset] = useState<'render' | 'shared'>(() =>
+    isOnRender || isOnDevEditor ? 'render' : 'shared'
+  );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
 
-  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const sharedUrl =
     currentOrigin &&
     !currentOrigin.includes('ais-dev-') &&
@@ -26,6 +31,9 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
       : SHARED_APP_URL;
 
   const targetUrl = selectedPreset === 'render' ? RENDER_APP_URL : sharedUrl;
+  const isDifferentHost =
+    Boolean(currentOrigin) &&
+    currentOrigin.replace(/\/$/, '').toLowerCase() !== targetUrl.replace(/\/$/, '').toLowerCase();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -88,7 +96,7 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+        className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden max-h-[92vh] overflow-y-auto"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
@@ -165,9 +173,30 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
             </p>
           </div>
 
-          <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 text-center">
-            Point your new phone&apos;s camera at the QR code above. New devices always start on a clean sign-in screen with zero saved accounts.
-          </p>
+          {isDifferentHost ? (
+            <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 p-3 space-y-2">
+              <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-200 font-medium">
+                Accounts created from this QR code are saved on{' '}
+                <span className="font-bold">
+                  {selectedPreset === 'render' ? 'OnRender' : 'Shared Preview'}
+                </span>
+                . Open that exact link on your own device too so you see everyone who signs up.
+              </p>
+              <a
+                href={targetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900 dark:text-amber-100 hover:underline"
+              >
+                <ExternalLink size={13} />
+                Open this exact link in browser
+              </a>
+            </div>
+          ) : (
+            <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 text-center">
+              You are on this same server right now — anyone who scans this QR code and signs up will appear in your People &amp; Member lists automatically.
+            </p>
+          )}
 
           {/* Actions */}
           <div className="grid grid-cols-2 gap-2.5">
