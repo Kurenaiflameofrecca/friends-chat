@@ -29,10 +29,11 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
       ? currentOrigin
       : SHARED_APP_URL;
 
-  const targetUrl = selectedPreset === 'render' ? RENDER_APP_URL : sharedUrl;
+  const baseUrl = (selectedPreset === 'render' ? RENDER_APP_URL : sharedUrl).replace(/\/$/, '');
+  const targetUrl = `${baseUrl}/?join=1`;
   const isDifferentHost =
     Boolean(currentOrigin) &&
-    currentOrigin.replace(/\/$/, '').toLowerCase() !== targetUrl.replace(/\/$/, '').toLowerCase();
+    currentOrigin.replace(/\/$/, '').toLowerCase() !== baseUrl.toLowerCase();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -175,25 +176,25 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
           {isDifferentHost ? (
             <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 p-3 space-y-2">
               <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-200 font-medium">
-                Accounts created from this QR code are saved on{' '}
+                Scanning opens straight to a clean Sign Up screen (no saved accounts shown). Accounts created on{' '}
                 <span className="font-bold">
                   {selectedPreset === 'render' ? 'OnRender' : 'Shared Preview'}
-                </span>
-                . Open that exact link on your own device too so you see everyone who signs up.
+                </span>{' '}
+                auto-sync to the Founder Control Center on that same server.
               </p>
               <a
-                href={targetUrl}
+                href={baseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900 dark:text-amber-100 hover:underline"
               >
                 <ExternalLink size={13} />
-                Open this exact link in browser
+                Open this server in browser
               </a>
             </div>
           ) : (
             <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 text-center">
-              You are on this same server right now — anyone who scans this QR code and signs up will appear in your People &amp; Member lists automatically.
+              Scanning opens straight to a clean Sign Up screen with no Founder or saved accounts shown. Every new account automatically saves and alerts the Founder in real time.
             </p>
           )}
 

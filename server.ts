@@ -98,6 +98,8 @@ interface SyncUser {
   education?: string;
   relationship?: string;
   birthday?: string;
+  age?: number;
+  phoneVerified?: boolean;
   gender?: string;
   friends: string[];
   followers?: string[];
@@ -546,6 +548,8 @@ async function startServer() {
     });
   });
 
+  let onNewMemberRegistered: ((u: SyncUser) => void) | null = null;
+
   app.post('/api/sync/merge', (req: Request, res: Response) => {
     const body = (req.body || {}) as {
       users?: SyncUser[];
@@ -557,6 +561,7 @@ async function startServer() {
 
     const incomingUsers = Array.isArray(body.users) ? body.users : [];
     let changed = incomingDeleted.some((id) => !syncState.deletedUserIds.includes(id));
+    const newlyMergedUsers: SyncUser[] = [];
 
     if (!syncState.initialized) {
       syncState.initialized = true;
@@ -574,6 +579,7 @@ async function startServer() {
         if (!incoming || !incoming.id || deletedSet.has(incoming.id)) continue;
         if (!existingById.has(incoming.id)) {
           existingById.set(incoming.id, incoming);
+          newlyMergedUsers.push(incoming);
           changed = true;
         }
       }
@@ -587,6 +593,14 @@ async function startServer() {
       syncState.updatedAt = Date.now();
       saveSyncState();
       broadcastSync();
+      for (const added of newlyMergedUsers) {
+        if (
+          !added.isFounder &&
+          (typeof added.email !== 'string' || added.email.toLowerCase() !== FOUNDER_EMAIL)
+        ) {
+          onNewMemberRegistered?.(added);
+        }
+      }
     }
 
     res.json({
@@ -614,6 +628,8 @@ async function startServer() {
 
     syncState.initialized = true;
     const idx = syncState.users.findIndex((u) => u.id === user.id);
+    const isNewUser = idx === -1;
+    let savedUser: SyncUser | null = null;
     if (idx !== -1) {
       const existing = syncState.users[idx];
       const existingTs = existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
@@ -629,21 +645,33 @@ async function startServer() {
         });
         return;
       }
-      syncState.users[idx] = {
+      savedUser = {
         ...user,
         updatedAt: user.updatedAt || new Date().toISOString(),
       };
+      syncState.users[idx] = savedUser;
     } else {
-      syncState.users.push({
+      savedUser = {
         ...user,
+        createdAt: (user.createdAt as string) || new Date().toISOString(),
         updatedAt: user.updatedAt || new Date().toISOString(),
-      });
+      };
+      syncState.users.push(savedUser);
     }
     syncState.users = stripDeletedFromUsers(syncState.users, deletedSet);
     syncState.version += 1;
     syncState.updatedAt = Date.now();
     saveSyncState();
     broadcastSync();
+
+    if (
+      isNewUser &&
+      savedUser &&
+      !savedUser.isFounder &&
+      (typeof savedUser.email !== 'string' || savedUser.email.toLowerCase() !== FOUNDER_EMAIL)
+    ) {
+      onNewMemberRegistered?.(savedUser);
+    }
 
     res.json({
       ok: true,
@@ -729,6 +757,326 @@ async function startServer() {
       candidate.length === record.hash.length &&
       crypto.timingSafeEqual(Buffer.from(candidate, 'hex'), Buffer.from(record.hash, 'hex'));
     res.json({ ok: true, hasPassword: true, valid });
+  });
+
+  // Server-side SMS OTP & welcome notifications (supports Semaphore for PH numbers and Twilio globally)
+  const otpHmacSecret = process.env.OTP_SECRET || crypto.randomBytes(32).toString('hex');
+  const OTP_TTL_MS = 5 * 60 * 1000;
+  const OTP_COOLDOWN_MS = 60 * 1000;
+  const OTP_MAX_ATTEMPTS = 5;
+  const OTP_PHONE_HOURLY_LIMIT = 5;
+  const OTP_IP_HOURLY_LIMIT = 15;
+  const VERIFICATION_TOKEN_TTL_MS = 10 * 60 * 1000;
+
+  interface PendingOtpRecord {
+    hash: string;
+    expiresAt: number;
+    attempts: number;
+    lastSentAt: number;
+  }
+
+  interface VerifiedPhoneToken {
+    phone: string;
+    expiresAt: number;
+  }
+
+  const pendingOtps = new Map<string, PendingOtpRecord>();
+  const verifiedPhoneTokens = new Map<string, VerifiedPhoneToken>();
+  const phoneSendHistory = new Map<string, number[]>();
+  const ipSendHistory = new Map<string, number[]>();
+
+  function getActiveSmsProvider(): 'semaphore' | 'twilio' | null {
+    if (process.env.SEMAPHORE_API_KEY && process.env.SEMAPHORE_API_KEY.trim()) {
+      return 'semaphore';
+    }
+    if (
+      process.env.TWILIO_ACCOUNT_SID?.trim() &&
+      process.env.TWILIO_AUTH_TOKEN?.trim() &&
+      process.env.TWILIO_FROM_NUMBER?.trim()
+    ) {
+      return 'twilio';
+    }
+    return null;
+  }
+
+  function normalizePhoneNumber(raw: string): { e164: string; phLocal: string } | null {
+    const cleaned = raw.replace(/[\s\-().]/g, '');
+    if (/^09\d{9}$/.test(cleaned)) {
+      return { e164: `+63${cleaned.slice(1)}`, phLocal: cleaned };
+    }
+    if (/^9\d{9}$/.test(cleaned)) {
+      return { e164: `+63${cleaned}`, phLocal: `0${cleaned}` };
+    }
+    if (/^639\d{9}$/.test(cleaned)) {
+      return { e164: `+${cleaned}`, phLocal: `0${cleaned.slice(2)}` };
+    }
+    if (/^\+639\d{9}$/.test(cleaned)) {
+      return { e164: cleaned, phLocal: `0${cleaned.slice(3)}` };
+    }
+    if (/^\+\d{10,15}$/.test(cleaned)) {
+      return { e164: cleaned, phLocal: cleaned };
+    }
+    return null;
+  }
+
+  function hashOtp(normalizedPhone: string, code: string): string {
+    return crypto
+      .createHmac('sha256', otpHmacSecret)
+      .update(`${normalizedPhone}:${code}`)
+      .digest('hex');
+  }
+
+  function pruneRateWindow(map: Map<string, number[]>, key: string, windowMs: number): number[] {
+    const cutoff = Date.now() - windowMs;
+    const recent = (map.get(key) || []).filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      map.delete(key);
+    } else {
+      map.set(key, recent);
+    }
+    return recent;
+  }
+
+  function getClientIp(req: Request): string {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0].trim();
+    }
+    return req.socket?.remoteAddress || 'unknown';
+  }
+
+  async function dispatchRealSms(
+    normalized: { e164: string; phLocal: string },
+    message: string
+  ): Promise<{ sent: boolean; provider: 'semaphore' | 'twilio' | null; error?: string }> {
+    const provider = getActiveSmsProvider();
+    if (!provider) {
+      return { sent: false, provider: null, error: 'SMS gateway is not configured on the server.' };
+    }
+
+    try {
+      if (provider === 'semaphore') {
+        const apiKey = process.env.SEMAPHORE_API_KEY!.trim();
+        const senderName = (process.env.SEMAPHORE_SENDER_NAME || '').trim();
+        const params = new URLSearchParams({
+          apikey: apiKey,
+          number: normalized.phLocal,
+          message,
+        });
+        if (senderName) {
+          params.set('sendername', senderName);
+        }
+        const response = await fetch('https://api.semaphore.co/api/v4/messages', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        });
+        if (!response.ok) {
+          return { sent: false, provider, error: 'SMS provider rejected the delivery request.' };
+        }
+        return { sent: true, provider };
+      }
+
+      const sid = process.env.TWILIO_ACCOUNT_SID!.trim();
+      const token = process.env.TWILIO_AUTH_TOKEN!.trim();
+      const from = process.env.TWILIO_FROM_NUMBER!.trim();
+      const params = new URLSearchParams({
+        To: normalized.e164,
+        From: from,
+        Body: message,
+      });
+      const authHeader = Buffer.from(`${sid}:${token}`).toString('base64');
+      const response = await fetch(
+        `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${authHeader}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: params.toString(),
+        }
+      );
+      if (!response.ok) {
+        return { sent: false, provider, error: 'SMS provider rejected the delivery request.' };
+      }
+      return { sent: true, provider };
+    } catch {
+      return { sent: false, provider, error: 'Could not reach the SMS provider right now.' };
+    }
+  }
+
+  app.get('/api/auth/sms-status', (_req: Request, res: Response) => {
+    const provider = getActiveSmsProvider();
+    res.json({ ok: true, configured: Boolean(provider), provider });
+  });
+
+  app.post('/api/auth/send-otp', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { phone?: string };
+    const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const normalized = normalizePhoneNumber(rawPhone);
+    if (!normalized) {
+      res.status(400).json({ ok: false, error: 'Please enter a valid mobile number (e.g., 09171234567).' });
+      return;
+    }
+
+    const provider = getActiveSmsProvider();
+    if (!provider) {
+      res.json({
+        ok: true,
+        sent: false,
+        configured: false,
+        message: 'Live SMS delivery is not configured on the server yet.',
+      });
+      return;
+    }
+
+    const now = Date.now();
+    const existing = pendingOtps.get(normalized.e164);
+    if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000);
+      res.status(429).json({
+        ok: false,
+        error: `Please wait ${waitSeconds}s before requesting another SMS code.`,
+        retryAfter: waitSeconds,
+      });
+      return;
+    }
+
+    const recentPhone = pruneRateWindow(phoneSendHistory, normalized.e164, 60 * 60 * 1000);
+    if (recentPhone.length >= OTP_PHONE_HOURLY_LIMIT) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many SMS requests for this number. Please try again later.',
+      });
+      return;
+    }
+
+    const clientIp = getClientIp(req);
+    const recentIp = pruneRateWindow(ipSendHistory, clientIp, 60 * 60 * 1000);
+    if (recentIp.length >= OTP_IP_HOURLY_LIMIT) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many SMS requests from this connection. Please try again later.',
+      });
+      return;
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const smsText = `Your FRIENDS CHAT verification code is ${code}. It expires in 5 minutes. Do not share this code with anyone.`;
+    const delivery = await dispatchRealSms(normalized, smsText);
+    if (!delivery.sent) {
+      res.status(502).json({
+        ok: false,
+        error: delivery.error || 'Failed to send SMS verification code. Please try again.',
+      });
+      return;
+    }
+
+    pendingOtps.set(normalized.e164, {
+      hash: hashOtp(normalized.e164, code),
+      expiresAt: now + OTP_TTL_MS,
+      attempts: 0,
+      lastSentAt: now,
+    });
+    recentPhone.push(now);
+    phoneSendHistory.set(normalized.e164, recentPhone);
+    recentIp.push(now);
+    ipSendHistory.set(clientIp, recentIp);
+
+    res.json({
+      ok: true,
+      sent: true,
+      configured: true,
+      provider: delivery.provider,
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
+    });
+  });
+
+  app.post('/api/auth/verify-otp', (req: Request, res: Response) => {
+    const body = (req.body || {}) as { phone?: string; code?: string };
+    const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const code = typeof body.code === 'string' ? body.code.replace(/\D/g, '').trim() : '';
+    const normalized = normalizePhoneNumber(rawPhone);
+    if (!normalized || code.length !== 6) {
+      res.status(400).json({ ok: false, error: 'Please enter the 6-digit SMS code.' });
+      return;
+    }
+
+    const record = pendingOtps.get(normalized.e164);
+    if (!record) {
+      res.status(400).json({ ok: false, error: 'No active code found. Please request a new SMS code.' });
+      return;
+    }
+
+    if (Date.now() > record.expiresAt) {
+      pendingOtps.delete(normalized.e164);
+      res.status(400).json({ ok: false, error: 'Your SMS code has expired. Please request a new one.' });
+      return;
+    }
+
+    if (record.attempts >= OTP_MAX_ATTEMPTS) {
+      pendingOtps.delete(normalized.e164);
+      res.status(429).json({ ok: false, error: 'Too many wrong attempts. Please request a new SMS code.' });
+      return;
+    }
+
+    const expectedHex = record.hash;
+    const candidateHex = hashOtp(normalized.e164, code);
+    const isMatch =
+      expectedHex.length === candidateHex.length &&
+      crypto.timingSafeEqual(Buffer.from(expectedHex, 'hex'), Buffer.from(candidateHex, 'hex'));
+
+    if (!isMatch) {
+      record.attempts += 1;
+      const remaining = OTP_MAX_ATTEMPTS - record.attempts;
+      if (remaining <= 0) {
+        pendingOtps.delete(normalized.e164);
+      }
+      res.status(400).json({
+        ok: false,
+        error: remaining > 0 ? `Incorrect code. ${remaining} attempt(s) left.` : 'Too many wrong attempts. Please request a new code.',
+      });
+      return;
+    }
+
+    pendingOtps.delete(normalized.e164);
+    const verificationToken = crypto.randomBytes(24).toString('hex');
+    verifiedPhoneTokens.set(verificationToken, {
+      phone: normalized.e164,
+      expiresAt: Date.now() + VERIFICATION_TOKEN_TTL_MS,
+    });
+    res.json({ ok: true, verified: true, verificationToken });
+  });
+
+  app.post('/api/auth/send-welcome-sms', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as {
+      phone?: string;
+      name?: string;
+      verificationToken?: string;
+    };
+    const rawPhone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const token = typeof body.verificationToken === 'string' ? body.verificationToken.trim() : '';
+    const normalized = normalizePhoneNumber(rawPhone);
+    if (!normalized || !token) {
+      res.status(400).json({ ok: false, error: 'Verified mobile number required.' });
+      return;
+    }
+
+    const tokenRecord = verifiedPhoneTokens.get(token);
+    if (!tokenRecord || Date.now() > tokenRecord.expiresAt || tokenRecord.phone !== normalized.e164) {
+      verifiedPhoneTokens.delete(token);
+      res.status(403).json({ ok: false, error: 'Verification token is invalid or expired.' });
+      return;
+    }
+
+    verifiedPhoneTokens.delete(token);
+    const safeName = typeof body.name === 'string' ? body.name.replace(/[\r\n]/g, '').trim().slice(0, 40) : '';
+    const greeting = safeName ? `Hi ${safeName}! ` : '';
+    const message = `${greeting}Welcome to FRIENDS CHAT! Your account is now active and verified. Enjoy chatting with friends!`;
+    const delivery = await dispatchRealSms(normalized, message);
+    res.json({ ok: true, sent: delivery.sent, provider: delivery.provider });
   });
 
   // Full online cloud data store for messages, posts, conversations, stories, reels, groups, pages, events, marketplace, reports, and live streams across mobile & laptop
@@ -819,6 +1167,76 @@ async function startServer() {
       // Ignore
     }
   }
+
+  onNewMemberRegistered = (newUser: SyncUser) => {
+    const founderIds = new Set<string>();
+    for (const u of syncState.users) {
+      const isFounderAcct =
+        Boolean(u.isFounder) ||
+        (typeof u.email === 'string' && u.email.toLowerCase() === FOUNDER_EMAIL);
+      if (isFounderAcct && u.id) {
+        founderIds.add(u.id);
+      }
+    }
+    if (founderIds.size === 0) {
+      founderIds.add('user_founder');
+    }
+
+    const existingIds = new Set(
+      cloudStore.notifications
+        .map((n) => (typeof n?.id === 'string' ? n.id : ''))
+        .filter(Boolean)
+    );
+    const createdAt = new Date().toISOString();
+    const actorName = typeof newUser.name === 'string' && newUser.name.trim() ? newUser.name.trim() : 'New member';
+    const actorAvatar = typeof newUser.avatar === 'string' ? newUser.avatar : '';
+    const contactDetail =
+      (typeof newUser.email === 'string' && newUser.email.trim()) ||
+      (typeof newUser.phone === 'string' && newUser.phone.trim()) ||
+      '';
+    const ageNum = typeof newUser.age === 'number' && Number.isFinite(newUser.age) && newUser.age > 0
+      ? Math.floor(newUser.age)
+      : null;
+    const detailParts = [
+      contactDetail,
+      ageNum ? `${ageNum} yrs old` : '',
+      newUser.phoneVerified ? 'SMS verified' : '',
+    ].filter(Boolean);
+    const content = detailParts.length > 0
+      ? `created a new FRIENDS CHAT account (${detailParts.join(' • ')}).`
+      : 'created a new FRIENDS CHAT account.';
+
+    let addedAny = false;
+    for (const fid of founderIds) {
+      if (fid === newUser.id) continue;
+      const notifId = `notif_new_member_${newUser.id}_${fid}`;
+      if (existingIds.has(notifId)) continue;
+      cloudStore.notifications.unshift({
+        id: notifId,
+        userId: fid,
+        type: 'new_member',
+        actor: {
+          id: newUser.id,
+          name: actorName,
+          avatar: actorAvatar,
+        },
+        targetId: newUser.id,
+        content,
+        read: false,
+        createdAt,
+      });
+      existingIds.add(notifId);
+      addedAny = true;
+    }
+
+    if (addedAny) {
+      if (cloudStore.notifications.length > 300) {
+        cloudStore.notifications = cloudStore.notifications.slice(0, 300);
+      }
+      saveCloudStore();
+      broadcastCloudUpdate();
+    }
+  };
 
   function getItemUpdatedMs(item: Record<string, unknown>): number {
     if (!item.updatedAt) return 0;

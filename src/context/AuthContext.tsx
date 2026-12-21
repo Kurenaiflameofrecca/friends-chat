@@ -21,6 +21,8 @@ export interface RegisterPayload {
   contact: string; // mobile number or email
   password: string;
   birthday?: string;
+  age?: number;
+  phoneVerified?: boolean;
   gender?: string;
   location?: string;
   bio?: string;
@@ -259,6 +261,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [users, setUsers] = useState<User[]>(db.getUsers());
   const [currentUser, setCurrentUser] = useState<User>(db.getCurrentUser());
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('join') === '1' || params.get('signup') === '1' || params.get('mode') === 'signup') {
+        localStorage.removeItem('fc_is_authenticated');
+        return false;
+      }
+    }
     return localStorage.getItem('fc_is_authenticated') === 'true';
   });
 
@@ -1245,6 +1254,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       education: '',
       relationship: '',
       birthday: payload.birthday?.trim() || undefined,
+      age:
+        typeof payload.age === 'number' && Number.isFinite(payload.age) && payload.age > 0
+          ? Math.floor(payload.age)
+          : undefined,
+      phoneVerified: Boolean(phoneContact && payload.phoneVerified),
       gender: payload.gender?.trim() || undefined,
       friends: [],
       friendRequests: [],

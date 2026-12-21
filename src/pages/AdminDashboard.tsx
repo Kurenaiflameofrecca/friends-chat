@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Shield,
   Crown,
@@ -31,6 +31,7 @@ import { FounderBadge } from '../components/FounderBadge';
 import { MediaComposerGrid } from '../components/PostMediaGallery';
 import { POST_BG_THEMES, getPostBgTheme } from '../utils/postStyles';
 import { getPostMediaItems, savePostMediaFile } from '../utils/postMedia';
+import { resolveUserAge } from '../utils/age';
 import { PostMediaItem, User } from '../types';
 
 export function AdminDashboard() {
@@ -68,6 +69,19 @@ export function AdminDashboard() {
   const [isDraggingMedia, setIsDraggingMedia] = useState(false);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const updateFileRef = React.useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!hasAccess) return;
+    void syncNow();
+  }, [hasAccess, syncNow]);
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const isNewMember = (user: User) => {
+    if (user.isFounder || !user.createdAt) return false;
+    const createdMs = new Date(user.createdAt).getTime();
+    return Number.isFinite(createdMs) && Date.now() - createdMs <= DAY_MS;
+  };
+  const newMemberCount24h = users.filter(isNewMember).length;
 
   if (!hasAccess) {
     return (
@@ -512,7 +526,14 @@ export function AdminDashboard() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="font-bold text-lg text-gray-900 dark:text-white">Member & Role Management</h3>
-            <p className="text-xs text-gray-400">{users.length} accounts on platform</p>
+            <p className="text-xs text-gray-400">
+              {users.length} accounts on platform
+              {newMemberCount24h > 0 && (
+                <span className="ml-2 inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                  +{newMemberCount24h} new (24h)
+                </span>
+              )}
+            </p>
           </div>
 
           <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -579,9 +600,26 @@ export function AdminDashboard() {
                           Suspended
                         </span>
                       )}
+                      {isNewMember(u) && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                          NEW
+                        </span>
+                      )}
+                      {u.phoneVerified && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300">
+                          SMS Verified
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-gray-400 truncate">
                       @{u.username} • {u.email || u.phone || 'Member'}
+                      {(() => {
+                        const memberAge = resolveUserAge(u);
+                        return memberAge ? <> • {memberAge} yrs old</> : null;
+                      })()}
+                      {u.createdAt && !Number.isNaN(new Date(u.createdAt).getTime()) && (
+                        <> • Joined {new Date(u.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</>
+                      )}
                     </p>
                   </div>
                 </div>

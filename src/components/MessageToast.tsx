@@ -81,6 +81,8 @@ export function MessageToast() {
       setActiveTab('groups');
     } else if (notif.type === 'live') {
       openLiveStream(notif.targetId);
+    } else if (notif.type === 'new_member') {
+      setActiveTab('admin');
     } else {
       setActiveTab('notifications');
     }
@@ -95,7 +97,7 @@ export function MessageToast() {
         </span>
       );
     }
-    if (type === 'friend_request' || type === 'friend_accept') {
+    if (type === 'friend_request' || type === 'friend_accept' || type === 'new_member') {
       return (
         <span className="absolute -bottom-0.5 -left-0.5 w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center border-2 border-white dark:border-gray-900 shadow-xs">
           <UserPlus size={10} />

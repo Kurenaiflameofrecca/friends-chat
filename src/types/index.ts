@@ -15,6 +15,8 @@ export interface User {
   education?: string;
   relationship?: string;
   birthday?: string;
+  age?: number;
+  phoneVerified?: boolean;
   gender?: string;
   friends: string[]; // user IDs
   followers?: string[]; // user IDs following this account (used for Founder)
@@ -180,7 +182,7 @@ export interface Notification {
     name: string;
     avatar: string;
   };
-  type: 'like' | 'comment' | 'friend_request' | 'message' | 'friend_accept' | 'group_invite' | 'page_follow' | 'follow' | 'live';
+  type: 'like' | 'comment' | 'friend_request' | 'message' | 'friend_accept' | 'group_invite' | 'page_follow' | 'follow' | 'live' | 'new_member';
   content: string;
   targetId?: string; // postId or userId
   read: boolean;

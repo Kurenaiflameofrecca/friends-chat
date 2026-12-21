@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Eye,
@@ -7,7 +7,6 @@ import {
   Phone,
   User as UserIcon,
   Calendar,
-  KeyRound,
   ArrowLeft,
   CheckCircle2,
   MoreVertical,
@@ -17,10 +16,12 @@ import {
   Radio,
   Users,
   QrCode,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
 import { ShareQRModal } from './ShareQRModal';
+import { calculateAgeFromBirthday, MIN_SIGNUP_AGE, MAX_SIGNUP_AGE } from '../utils/age';
 import {
   getUserPassword,
   removeUserPassword,
@@ -35,9 +36,31 @@ import { User } from '../types';
 const GENDER_OPTIONS = ['Female', 'Male', 'Prefer not to say'] as const;
 type AuthView = 'login' | 'signup' | 'forgot';
 
+function hasQrJoinParam(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  return params.get('join') === '1' || params.get('signup') === '1' || params.get('mode') === 'signup';
+}
+
+function clearQrJoinParam() {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('join') || url.searchParams.has('signup') || url.searchParams.has('mode')) {
+      url.searchParams.delete('join');
+      url.searchParams.delete('signup');
+      url.searchParams.delete('mode');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    // Ignore history API errors
+  }
+}
+
 export function AuthModal() {
   const { users, login, register, resetPassword } = useAuth();
-  const [view, setView] = useState<AuthView>('login');
+  const [isQrJoinMode, setIsQrJoinMode] = useState<boolean>(() => hasQrJoinParam());
+  const [view, setView] = useState<AuthView>(() => (hasQrJoinParam() ? 'signup' : 'login'));
 
   // Shared credentials
   const [contact, setContact] = useState(''); // mobile number, email, username, or name
@@ -49,7 +72,15 @@ export function AuthModal() {
   const [middleName, setMiddleName] = useState('');
   const [lastName, setLastName] = useState('');
   const [birthday, setBirthday] = useState('');
+  const [age, setAge] = useState('');
   const [gender, setGender] = useState<string>('');
+
+  // Server-side SMS OTP verification state
+  const [smsConfigured, setSmsConfigured] = useState<boolean>(false);
+  const [otpStep, setOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [otpNotice, setOtpNotice] = useState('');
 
   // Device quick-login shortcuts only for accounts previously used on this browser
   const [deviceAccountIds, setDeviceAccountIds] = useState<string[]>(() =>
@@ -80,6 +111,29 @@ export function AuthModal() {
   const looksLikePhone = trimmedContact.length > 0 && /^[\d+\s\-()]+$/.test(trimmedContact);
   const looksLikeEmail = trimmedContact.includes('@');
 
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/auth/sms-status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.configured === 'boolean') {
+          setSmsConfigured(data.configured);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [otpCooldown]);
+
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
@@ -101,9 +155,80 @@ export function AuthModal() {
         setError(res.error || 'Incorrect email, phone, or password. Please try again.');
       } else {
         setDeviceAccountIds(getDeviceAccountIds());
+        setIsQrJoinMode(false);
+        clearQrJoinParam();
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const completeSignup = async (opts?: { phoneVerified?: boolean; verificationToken?: string }) => {
+    const parsedAge = Number(age);
+    const result = await register({
+      firstName,
+      middleName,
+      lastName,
+      contact: trimmedContact,
+      password,
+      birthday,
+      age: Number.isFinite(parsedAge) ? Math.floor(parsedAge) : undefined,
+      phoneVerified: Boolean(opts?.phoneVerified),
+      gender,
+    });
+
+    if (!result.ok) {
+      setError(result.error || 'Could not create your account. Please try again.');
+      return false;
+    }
+
+    if (opts?.phoneVerified && opts?.verificationToken && looksLikePhone) {
+      void fetch('/api/auth/send-welcome-sms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: trimmedContact,
+          name: firstName.trim(),
+          verificationToken: opts.verificationToken,
+        }),
+      }).catch(() => {});
+    }
+
+    setDeviceAccountIds(getDeviceAccountIds());
+    setIsQrJoinMode(false);
+    setOtpStep(false);
+    setOtpCode('');
+    setOtpNotice('');
+    clearQrJoinParam();
+    return true;
+  };
+
+  const requestSmsOtp = async (): Promise<'sent' | 'unconfigured' | 'failed'> => {
+    try {
+      const res = await fetch('/api/auth/send-otp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: trimmedContact }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setError(data?.error || 'Could not send SMS verification code. Please try again.');
+        if (typeof data?.retryAfter === 'number') {
+          setOtpCooldown(data.retryAfter);
+        }
+        return 'failed';
+      }
+      if (data?.configured === false || data?.sent === false) {
+        setSmsConfigured(false);
+        return 'unconfigured';
+      }
+      setSmsConfigured(true);
+      setOtpCooldown(typeof data?.cooldownSeconds === 'number' ? data.cooldownSeconds : 60);
+      setOtpNotice(`We sent a 6-digit verification code via SMS to ${trimmedContact}.`);
+      return 'sent';
+    } catch {
+      setError('Could not reach the SMS service right now. Please try again.');
+      return 'failed';
     }
   };
 
@@ -111,6 +236,36 @@ export function AuthModal() {
     e.preventDefault();
     if (isSubmitting) return;
     setError('');
+
+    if (otpStep) {
+      const cleanCode = otpCode.replace(/\D/g, '').trim();
+      if (cleanCode.length !== 6) {
+        setError('Please enter the 6-digit SMS verification code.');
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        const res = await fetch('/api/auth/verify-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: trimmedContact, code: cleanCode }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.verified) {
+          setError(data?.error || 'Incorrect SMS code. Please try again.');
+          return;
+        }
+        await completeSignup({
+          phoneVerified: true,
+          verificationToken: typeof data.verificationToken === 'string' ? data.verificationToken : undefined,
+        });
+      } catch {
+        setError('Could not verify your SMS code right now. Please try again.');
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
 
     if (!firstName.trim()) {
       setError('Please enter your first name.');
@@ -136,6 +291,11 @@ export function AuthModal() {
       setError('Please select your birthday.');
       return;
     }
+    const parsedAge = Number(age);
+    if (!age.trim() || !Number.isFinite(parsedAge) || parsedAge < MIN_SIGNUP_AGE || parsedAge > MAX_SIGNUP_AGE) {
+      setError(`Please enter a valid age (${MIN_SIGNUP_AGE}–${MAX_SIGNUP_AGE}).`);
+      return;
+    }
     if (!gender) {
       setError('Please select your gender.');
       return;
@@ -143,21 +303,31 @@ export function AuthModal() {
 
     setIsSubmitting(true);
     try {
-      const result = await register({
-        firstName,
-        middleName,
-        lastName,
-        contact: trimmedContact,
-        password,
-        birthday,
-        gender,
-      });
-
-      if (!result.ok) {
-        setError(result.error || 'Could not create your account. Please try again.');
-      } else {
-        setDeviceAccountIds(getDeviceAccountIds());
+      if (looksLikePhone && !looksLikeEmail && smsConfigured) {
+        const cleanDigits = trimmedContact.replace(/\D/g, '');
+        const last10 = cleanDigits.slice(-10);
+        const alreadyTaken =
+          last10.length >= 10 &&
+          users.some((u) => {
+            if (!u.phone) return false;
+            const uDigits = u.phone.replace(/\D/g, '');
+            return uDigits === cleanDigits || uDigits.slice(-10) === last10;
+          });
+        if (alreadyTaken) {
+          setError('This mobile number is already registered.');
+          return;
+        }
+        const otpResult = await requestSmsOtp();
+        if (otpResult === 'sent') {
+          setOtpCode('');
+          setOtpStep(true);
+          return;
+        }
+        if (otpResult === 'failed') {
+          return;
+        }
       }
+      await completeSignup({ phoneVerified: false });
     } finally {
       setIsSubmitting(false);
     }
@@ -282,14 +452,18 @@ export function AuthModal() {
               {view === 'login'
                 ? 'Welcome back'
                 : view === 'signup'
-                ? 'Create an account'
+                ? otpStep
+                  ? 'Verify mobile number'
+                  : 'Create an account'
                 : 'Reset password'}
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
               {view === 'login'
                 ? 'Sign in to FRIENDS CHAT to connect with friends.'
                 : view === 'signup'
-                ? 'Quick and easy setup — join in seconds.'
+                ? otpStep
+                  ? 'Enter the 6-digit SMS code sent to your phone.'
+                  : 'Quick and easy setup — join in seconds.'
                 : 'Find your account and set a new password.'}
             </p>
           </div>
@@ -371,6 +545,76 @@ export function AuthModal() {
         {/* SIGN UP FORM */}
         {view === 'signup' && (
           <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+            {otpStep ? (
+              <div className="space-y-4">
+                <div className="rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 p-3.5 flex items-start gap-2.5">
+                  <ShieldCheck size={18} className="text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <p className="text-xs text-blue-800 dark:text-blue-200 leading-relaxed">
+                    {otpNotice || `Enter the 6-digit code sent to ${trimmedContact}.`}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+                    6-Digit SMS Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    placeholder="000000"
+                    value={otpCode}
+                    onChange={(e) => {
+                      setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      setError('');
+                    }}
+                    className="w-full text-center tracking-[0.45em] font-mono text-xl bg-gray-50 dark:bg-gray-800 px-4 py-3.5 rounded-xl text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpStep(false);
+                      setOtpCode('');
+                      setError('');
+                    }}
+                    className="inline-flex items-center gap-1 font-semibold text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-white cursor-pointer"
+                  >
+                    <ArrowLeft size={13} />
+                    Edit number
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={otpCooldown > 0 || isSubmitting}
+                    onClick={async () => {
+                      setError('');
+                      setIsSubmitting(true);
+                      try {
+                        await requestSmsOtp();
+                      } finally {
+                        setIsSubmitting(false);
+                      }
+                    }}
+                    className="font-semibold text-blue-600 dark:text-blue-400 hover:underline disabled:text-gray-400 disabled:no-underline cursor-pointer"
+                  >
+                    {otpCooldown > 0 ? `Resend in ${otpCooldown}s` : 'Resend SMS code'}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting || otpCode.length !== 6}
+                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-3.5 rounded-xl shadow-lg transition-all text-base cursor-pointer"
+                >
+                  {isSubmitting ? 'Verifying...' : 'Verify & Create Account'}
+                </button>
+              </div>
+            ) : (
+              <>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div className="relative">
                 <UserIcon size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
@@ -406,20 +650,30 @@ export function AuthModal() {
               />
             </div>
 
-            <div className="relative">
-              {looksLikePhone ? (
-                <Phone size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
-              ) : (
-                <Mail size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${looksLikeEmail ? 'text-blue-500' : 'text-gray-400'}`} />
+            <div className="space-y-1">
+              <div className="relative">
+                {looksLikePhone ? (
+                  <Phone size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-blue-500 pointer-events-none" />
+                ) : (
+                  <Mail size={16} className={`absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${looksLikeEmail ? 'text-blue-500' : 'text-gray-400'}`} />
+                )}
+                <input
+                  type="text"
+                  placeholder="Mobile number or email"
+                  value={contact}
+                  onChange={(e) => setContact(e.target.value)}
+                  autoComplete="username"
+                  className="w-full bg-gray-50 dark:bg-gray-800 pl-10 pr-4 py-3 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600"
+                />
+              </div>
+              {looksLikePhone && !looksLikeEmail && (
+                <p className="text-[11px] px-1 text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <ShieldCheck size={12} className={smsConfigured ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-slate-400 shrink-0'} />
+                  {smsConfigured
+                    ? 'We will send a real SMS code and welcome message to this number.'
+                    : 'Real SMS codes require Semaphore or Twilio keys on the server.'}
+                </p>
               )}
-              <input
-                type="text"
-                placeholder="Mobile number or email"
-                value={contact}
-                onChange={(e) => setContact(e.target.value)}
-                autoComplete="username"
-                className="w-full bg-gray-50 dark:bg-gray-800 pl-10 pr-4 py-3 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600"
-              />
             </div>
 
             <div className="relative">
@@ -447,19 +701,45 @@ export function AuthModal() {
                 Personal Information
               </p>
 
-              {/* Birthday */}
-              <div>
-                <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                  <Calendar size={13} className="text-gray-400" />
-                  Birthday
-                </label>
-                <input
-                  type="date"
-                  value={birthday}
-                  onChange={(e) => setBirthday(e.target.value)}
-                  max={new Date().toISOString().split('T')[0]}
-                  className="w-full bg-gray-50 dark:bg-gray-800 px-3.5 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600"
-                />
+              {/* Birthday & Age */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                    <Calendar size={13} className="text-gray-400" />
+                    Birthday
+                  </label>
+                  <input
+                    type="date"
+                    value={birthday}
+                    onChange={(e) => {
+                      const nextBirthday = e.target.value;
+                      setBirthday(nextBirthday);
+                      const computed = calculateAgeFromBirthday(nextBirthday);
+                      if (computed !== null) {
+                        setAge(String(computed));
+                      }
+                    }}
+                    max={new Date().toISOString().split('T')[0]}
+                    className="w-full bg-gray-50 dark:bg-gray-800 px-3.5 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
+                    Age
+                  </label>
+                  <input
+                    type="number"
+                    min={MIN_SIGNUP_AGE}
+                    max={MAX_SIGNUP_AGE}
+                    inputMode="numeric"
+                    placeholder="Age"
+                    value={age}
+                    onChange={(e) => {
+                      setAge(e.target.value.replace(/\D/g, '').slice(0, 3));
+                    }}
+                    className="w-full bg-gray-50 dark:bg-gray-800 px-3.5 py-2.5 rounded-xl text-sm text-gray-900 dark:text-white border border-gray-300 dark:border-gray-700 outline-none focus:border-blue-600 tabular-nums"
+                  />
+                </div>
               </div>
 
               {/* Gender */}
@@ -494,8 +774,16 @@ export function AuthModal() {
               disabled={isSubmitting}
               className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold py-3.5 rounded-xl shadow-lg transition-all text-base cursor-pointer"
             >
-              {isSubmitting ? 'Creating Account...' : 'Sign Up'}
+              {isSubmitting
+                ? looksLikePhone && smsConfigured
+                  ? 'Sending SMS Code...'
+                  : 'Creating Account...'
+                : looksLikePhone && smsConfigured
+                ? 'Send SMS Code'
+                : 'Sign Up'}
             </button>
+              </>
+            )}
           </form>
         )}
 
@@ -577,6 +865,8 @@ export function AuthModal() {
               type="button"
               onClick={() => {
                 setView(view === 'login' ? 'signup' : 'login');
+                setOtpStep(false);
+                setOtpCode('');
                 setError('');
                 setShowPassword(false);
               }}
@@ -599,8 +889,8 @@ export function AuthModal() {
 
         <ShareQRModal isOpen={showQrModal} onClose={() => setShowQrModal(false)} />
 
-        {/* ACCOUNTS SAVED ON THIS DEVICE ONLY */}
-        {view === 'login' && (() => {
+        {/* ACCOUNTS SAVED ON THIS DEVICE ONLY (hidden on QR / new-user join links) */}
+        {view === 'login' && !isQrJoinMode && (() => {
           const visibleDeviceUsers = users.filter(
             (u) => deviceAccountIds.includes(u.id) && !hiddenDeviceIds.includes(u.id)
           );

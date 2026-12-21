@@ -16,6 +16,7 @@ import {
   Radio,
   LayoutGrid,
   QrCode,
+  UserPlus,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
@@ -321,6 +322,8 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
                             setActiveTab('messenger');
                           } else if (notif.type === 'live') {
                             openLiveStream(notif.targetId);
+                          } else if (notif.type === 'new_member') {
+                            setActiveTab('admin');
                           } else if (notif.type === 'page_follow' && notif.targetId) {
                             openPage(notif.targetId);
                           } else if (notif.type === 'follow') {
@@ -356,6 +359,11 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
                           {notif.type === 'live' && (
                             <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-rose-600 text-white flex items-center justify-center border border-white dark:border-slate-900">
                               <Radio size={9} />
+                            </span>
+                          )}
+                          {notif.type === 'new_member' && (
+                            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center border border-white dark:border-slate-900">
+                              <UserPlus size={9} />
                             </span>
                           )}
                         </div>
