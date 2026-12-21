@@ -14,10 +14,9 @@ const SHARED_APP_URL = 'https://ais-pre-vflt22mf24ldagfgl2nulu-769684784254.asia
 export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const isOnRender = currentOrigin.includes('onrender.com');
-  const isOnDevEditor = currentOrigin.includes('ais-dev-');
 
   const [selectedPreset, setSelectedPreset] = useState<'render' | 'shared'>(() =>
-    isOnRender || isOnDevEditor ? 'render' : 'shared'
+    isOnRender ? 'render' : 'shared'
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copied, setCopied] = useState(false);
@@ -129,6 +128,18 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
           <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
             <button
               type="button"
+              onClick={() => setSelectedPreset('shared')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                selectedPreset === 'shared'
+                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Smartphone size={14} />
+              This App (Sync)
+            </button>
+            <button
+              type="button"
               onClick={() => setSelectedPreset('render')}
               className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                 selectedPreset === 'render'
@@ -138,18 +149,6 @@ export function ShareQRModal({ isOpen, onClose }: ShareQRModalProps) {
             >
               <Globe size={14} />
               OnRender Link
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedPreset('shared')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                selectedPreset === 'shared'
-                  ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Smartphone size={14} />
-              Shared Preview
             </button>
           </div>
 

@@ -61,10 +61,12 @@ export function PagesPage() {
     deleteComment,
     setSelectedProfileUser,
     setActiveTab,
+    selectedPageId,
+    setSelectedPageId,
+    refreshNotifications,
   } = useAuth();
 
   const [pages, setPages] = useState<Page[]>(() => db.getPages());
-  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<PageDetailTab>('posts');
   const [filter, setFilter] = useState<PageFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -205,11 +207,32 @@ export function PagesPage() {
     const p = allPages.find((item) => item.id === pageId);
     if (!p) return;
 
-    if (p.followers.includes(currentUser.id)) {
+    const nowIso = new Date().toISOString();
+    const alreadyFollowing = p.followers.includes(currentUser.id);
+    if (alreadyFollowing) {
       p.followers = p.followers.filter((id) => id !== currentUser.id);
     } else {
-      p.followers.push(currentUser.id);
+      p.followers = Array.from(new Set([...p.followers, currentUser.id]));
+      // Notify the page creator (and Founder if page is an official/founder page)
+      if (p.creatorId && p.creatorId !== currentUser.id) {
+        db.addNotification({
+          id: `notif_page_follow_${pageId}_${currentUser.id}_${Date.now()}`,
+          userId: p.creatorId,
+          actor: {
+            id: currentUser.id,
+            name: currentUser.name,
+            avatar: currentUser.avatar,
+          },
+          type: 'page_follow',
+          content: `started following your page "${p.name}".`,
+          targetId: p.id,
+          read: false,
+          createdAt: nowIso,
+        });
+        refreshNotifications();
+      }
     }
+    p.updatedAt = nowIso;
     db.savePages(allPages);
     setPages([...allPages]);
   };

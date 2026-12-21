@@ -600,24 +600,41 @@ const CLOUD_SYNC_KEYS = [
 ];
 
 let cloudPushTimer: number | null = null;
+const dirtyCloudKeys = new Set<string>();
 
-function pushCloudStoreNow() {
+function readCloudField(key: string): unknown {
+  switch (key) {
+    case 'messages': return getStorage('messages', INITIAL_MESSAGES);
+    case 'conversations': return getStorage('conversations', INITIAL_CONVERSATIONS);
+    case 'posts': return getStorage('posts', INITIAL_POSTS);
+    case 'comments': return getStorage('comments', INITIAL_COMMENTS);
+    case 'notifications': return getStorage('notifications', INITIAL_NOTIFICATIONS);
+    case 'stories': return getStorage('stories', INITIAL_STORIES);
+    case 'reels': return getStorage('reels', INITIAL_REELS);
+    case 'groups': return getStorage('groups', INITIAL_GROUPS);
+    case 'pages': return getStorage('pages', INITIAL_PAGES);
+    case 'events': return getStorage('events', INITIAL_EVENTS);
+    case 'marketplace': return getStorage('marketplace', INITIAL_MARKETPLACE);
+    case 'reports': return getStorage('reports', INITIAL_REPORTS);
+    case 'deleted_items': return getStorage<string[]>('deleted_items', []);
+    default: return undefined;
+  }
+}
+
+function pushCloudStoreNow(keysOverride?: string[]) {
   try {
-    const payload = {
-      messages: getStorage('messages', INITIAL_MESSAGES),
-      conversations: getStorage('conversations', INITIAL_CONVERSATIONS),
-      posts: getStorage('posts', INITIAL_POSTS),
-      comments: getStorage('comments', INITIAL_COMMENTS),
-      notifications: getStorage('notifications', INITIAL_NOTIFICATIONS),
-      stories: getStorage('stories', INITIAL_STORIES),
-      reels: getStorage('reels', INITIAL_REELS),
-      groups: getStorage('groups', INITIAL_GROUPS),
-      pages: getStorage('pages', INITIAL_PAGES),
-      events: getStorage('events', INITIAL_EVENTS),
-      marketplace: getStorage('marketplace', INITIAL_MARKETPLACE),
-      reports: getStorage('reports', INITIAL_REPORTS),
-      deletedItemIds: getStorage<string[]>('deleted_items', []),
-    };
+    const keysToSend = keysOverride && keysOverride.length > 0
+      ? keysOverride
+      : CLOUD_SYNC_KEYS;
+    const payload: Record<string, unknown> = {};
+    for (const key of keysToSend) {
+      const apiKey = key === 'deleted_items' ? 'deletedItemIds' : key;
+      const val = readCloudField(key);
+      if (val !== undefined) {
+        payload[apiKey] = val;
+      }
+    }
+    if (Object.keys(payload).length === 0) return;
     void fetch('/api/cloud/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -628,14 +645,21 @@ function pushCloudStoreNow() {
   }
 }
 
-function pushCloudStore() {
+function pushCloudStore(key?: string) {
+  if (key && CLOUD_SYNC_KEYS.includes(key)) {
+    dirtyCloudKeys.add(key);
+  }
   if (cloudPushTimer !== null) {
     window.clearTimeout(cloudPushTimer);
   }
   cloudPushTimer = window.setTimeout(() => {
     cloudPushTimer = null;
-    pushCloudStoreNow();
-  }, 50);
+    const keys = Array.from(dirtyCloudKeys);
+    dirtyCloudKeys.clear();
+    if (keys.length > 0) {
+      pushCloudStoreNow(keys);
+    }
+  }, 40);
 }
 
 function recordDeletedItemIds(ids: string[]) {
@@ -658,7 +682,7 @@ function setStorage<T>(key: string, data: T, pushToCloud = true): boolean {
     localStorage.setItem(`fc_${key}`, JSON.stringify(data));
     getDbChannel()?.postMessage({ type: 'db-updated', key: `fc_${key}`, at: Date.now() });
     if (pushToCloud && CLOUD_SYNC_KEYS.includes(key)) {
-      pushCloudStore();
+      pushCloudStore(key);
     }
     return true;
   } catch (e) {
@@ -940,8 +964,8 @@ export const db = {
       Boolean(updatedUser.isFounder) ||
       (updatedUser.email && updatedUser.email.toLowerCase() === FOUNDER_EMAIL);
     const normalizedUser: User = isFounderAccount
-      ? { ...updatedUser, isFounder: true, isAdmin: true }
-      : updatedUser;
+      ? { ...updatedUser, isFounder: true, isAdmin: true, updatedAt: new Date().toISOString() }
+      : { ...updatedUser, updatedAt: new Date().toISOString() };
 
     const index = users.findIndex((u) => u.id === normalizedUser.id);
     if (index !== -1) {
@@ -1269,12 +1293,13 @@ export const db = {
 
   addGroup: (group: Group) => {
     const groups = db.getGroups();
-    groups.push(group);
+    groups.push({ ...group, updatedAt: new Date().toISOString() });
     db.saveGroups(groups);
   },
 
   updateGroup: (updatedGroup: Group) => {
-    const groups = db.getGroups().map((g) => (g.id === updatedGroup.id ? updatedGroup : g));
+    const stamped = { ...updatedGroup, updatedAt: new Date().toISOString() };
+    const groups = db.getGroups().map((g) => (g.id === stamped.id ? stamped : g));
     db.saveGroups(groups);
   },
 
@@ -1286,12 +1311,13 @@ export const db = {
 
   addPage: (page: Page) => {
     const pages = db.getPages();
-    pages.push(page);
+    pages.push({ ...page, updatedAt: new Date().toISOString() });
     db.savePages(pages);
   },
 
   updatePage: (updatedPage: Page) => {
-    const pages = db.getPages().map((p) => (p.id === updatedPage.id ? updatedPage : p));
+    const stamped = { ...updatedPage, updatedAt: new Date().toISOString() };
+    const pages = db.getPages().map((p) => (p.id === stamped.id ? stamped : p));
     db.savePages(pages);
   },
 

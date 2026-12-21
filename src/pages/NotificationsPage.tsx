@@ -29,6 +29,7 @@ export function NotificationsPage() {
     setSelectedProfileUser,
     setActiveTab,
     openLiveStream,
+    openPage,
   } = useAuth();
 
   const [filter, setFilter] = useState<NotifFilter>('all');
@@ -68,6 +69,10 @@ export function NotificationsPage() {
       } else {
         setActiveTab('friends');
       }
+    } else if (notif.type === 'page_follow' && notif.targetId) {
+      openPage(notif.targetId);
+    } else if (notif.type === 'group_invite') {
+      setActiveTab('groups');
     } else if (notif.type === 'friend_request' || notif.type === 'friend_accept') {
       setActiveTab('friends');
     } else if (notif.type === 'live') {

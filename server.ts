@@ -113,6 +113,7 @@ interface SyncUser {
   statusNote?: string;
   statusNoteUpdatedAt?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 interface SyncState {
@@ -184,6 +185,17 @@ function broadcastSync() {
     deletedUserIds: syncState.deletedUserIds,
   })}\n\n`;
 
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function broadcastCloudUpdate() {
+  const payload = `event: cloud\ndata: ${JSON.stringify({ updatedAt: Date.now() })}\n\n`;
   for (const client of sseClients) {
     try {
       client.write(payload);
@@ -568,9 +580,29 @@ async function startServer() {
     syncState.initialized = true;
     const idx = syncState.users.findIndex((u) => u.id === user.id);
     if (idx !== -1) {
-      syncState.users[idx] = user;
+      const existing = syncState.users[idx];
+      const existingTs = existing.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+      const incomingTs = user.updatedAt ? new Date(user.updatedAt).getTime() : 0;
+      if (existingTs > 0 && incomingTs > 0 && incomingTs < existingTs) {
+        // Ignore stale overwrite from an older device snapshot
+        res.json({
+          ok: true,
+          ignoredStale: true,
+          version: syncState.version,
+          users: syncState.users,
+          deletedUserIds: syncState.deletedUserIds,
+        });
+        return;
+      }
+      syncState.users[idx] = {
+        ...user,
+        updatedAt: user.updatedAt || new Date().toISOString(),
+      };
     } else {
-      syncState.users.push(user);
+      syncState.users.push({
+        ...user,
+        updatedAt: user.updatedAt || new Date().toISOString(),
+      });
     }
     syncState.users = stripDeletedFromUsers(syncState.users, deletedSet);
     syncState.version += 1;
@@ -667,6 +699,8 @@ async function startServer() {
   // Full online cloud data store for messages, posts, conversations, stories, reels, groups, pages, events, marketplace, reports, and live streams across mobile & laptop
   const CLOUD_DATA_FILE = path.join(DATA_DIR, 'cloud-store.json');
   interface CloudStore {
+    initialized?: boolean;
+    updatedAt?: number;
     messages: Array<Record<string, unknown>>;
     conversations: Array<Record<string, unknown>>;
     posts: Array<Record<string, unknown>>;
@@ -688,7 +722,15 @@ async function startServer() {
       if (fs.existsSync(CLOUD_DATA_FILE)) {
         const raw = fs.readFileSync(CLOUD_DATA_FILE, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<CloudStore>;
+        const hasAnyData =
+          (Array.isArray(parsed.posts) && parsed.posts.length > 0) ||
+          (Array.isArray(parsed.messages) && parsed.messages.length > 0) ||
+          (Array.isArray(parsed.pages) && parsed.pages.length > 0) ||
+          (Array.isArray(parsed.groups) && parsed.groups.length > 0) ||
+          (Array.isArray(parsed.notifications) && parsed.notifications.length > 0);
         return {
+          initialized: parsed.initialized !== undefined ? Boolean(parsed.initialized) : hasAnyData,
+          updatedAt: Number(parsed.updatedAt || Date.now()),
           messages: Array.isArray(parsed.messages) ? parsed.messages : [],
           conversations: Array.isArray(parsed.conversations) ? parsed.conversations : [],
           posts: Array.isArray(parsed.posts) ? parsed.posts : [],
@@ -709,6 +751,8 @@ async function startServer() {
       // Ignore
     }
     return {
+      initialized: false,
+      updatedAt: Date.now(),
       messages: [],
       conversations: [],
       posts: [],
@@ -730,6 +774,8 @@ async function startServer() {
 
   function saveCloudStore() {
     try {
+      cloudStore.initialized = true;
+      cloudStore.updatedAt = Date.now();
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
@@ -737,6 +783,12 @@ async function startServer() {
     } catch {
       // Ignore
     }
+  }
+
+  function getItemUpdatedMs(item: Record<string, unknown>): number {
+    if (!item.updatedAt) return 0;
+    const ms = new Date(String(item.updatedAt)).getTime();
+    return Number.isFinite(ms) ? ms : 0;
   }
 
   function mergeById(
@@ -751,8 +803,47 @@ async function startServer() {
       }
     }
     for (const item of incoming) {
+      if (!item || typeof item.id !== 'string' || deletedSet?.has(item.id)) continue;
+      const prev = map.get(item.id);
+      if (!prev) {
+        map.set(item.id, item);
+        continue;
+      }
+      const prevUpdated = getItemUpdatedMs(prev);
+      const nextUpdated = getItemUpdatedMs(item);
+      if (prevUpdated > 0 && nextUpdated > 0) {
+        map.set(item.id, nextUpdated >= prevUpdated ? item : prev);
+      } else if (prevUpdated > 0 && nextUpdated === 0) {
+        map.set(item.id, prev);
+      } else {
+        map.set(item.id, item);
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  function mergeNotificationsById(
+    existing: Array<Record<string, unknown>>,
+    incoming: Array<Record<string, unknown>>,
+    deletedSet?: Set<string>
+  ): Array<Record<string, unknown>> {
+    const map = new Map<string, Record<string, unknown>>();
+    for (const item of existing) {
       if (item && typeof item.id === 'string' && !deletedSet?.has(item.id)) {
         map.set(item.id, item);
+      }
+    }
+    for (const item of incoming) {
+      if (!item || typeof item.id !== 'string' || deletedSet?.has(item.id)) continue;
+      const prev = map.get(item.id);
+      if (!prev) {
+        map.set(item.id, item);
+      } else {
+        map.set(item.id, {
+          ...prev,
+          ...item,
+          read: Boolean(prev.read) || Boolean(item.read),
+        });
       }
     }
     return Array.from(map.values());
@@ -764,6 +855,7 @@ async function startServer() {
       arr.filter((item) => typeof item?.id !== 'string' || !deletedSet.has(item.id));
     cloudStore.posts = filterNotDeleted(cloudStore.posts);
     cloudStore.comments = filterNotDeleted(cloudStore.comments);
+    cloudStore.notifications = filterNotDeleted(cloudStore.notifications);
     cloudStore.stories = filterNotDeleted(cloudStore.stories);
     cloudStore.reels = filterNotDeleted(cloudStore.reels);
     cloudStore.groups = filterNotDeleted(cloudStore.groups);
@@ -825,7 +917,7 @@ async function startServer() {
       );
     }
     if (Array.isArray(body.notifications)) {
-      cloudStore.notifications = mergeById(cloudStore.notifications, body.notifications)
+      cloudStore.notifications = mergeNotificationsById(cloudStore.notifications, body.notifications, deletedSet)
         .sort((a, b) => new Date(String(b.createdAt || 0)).getTime() - new Date(String(a.createdAt || 0)).getTime())
         .slice(0, 250);
     }
@@ -906,7 +998,8 @@ async function startServer() {
         .slice(0, 50);
     }
     saveCloudStore();
-    res.json({ ok: true });
+    broadcastCloudUpdate();
+    res.json({ ok: true, updatedAt: cloudStore.updatedAt });
   });
 
   app.post('/api/cloud/delete-live', (req: Request, res: Response) => {
@@ -930,6 +1023,7 @@ async function startServer() {
     }
     cloudStore.liveStreams = cloudStore.liveStreams.filter((s) => s?.id !== streamId);
     saveCloudStore();
+    broadcastCloudUpdate();
     res.json({ ok: true });
   });
 
@@ -943,6 +1037,7 @@ async function startServer() {
     cloudStore.deletedItemIds = Array.from(new Set([...cloudStore.deletedItemIds, itemId])).slice(-600);
     purgeDeletedFromCloudCollections(new Set([itemId]));
     saveCloudStore();
+    broadcastCloudUpdate();
     res.json({ ok: true });
   });
 

@@ -58,6 +58,7 @@ export function GroupsPage() {
     followUser,
     setSelectedProfileUser,
     setActiveTab,
+    refreshNotifications,
   } = useAuth();
 
   const [groups, setGroups] = useState<Group[]>(() => db.getGroups());
@@ -221,11 +222,30 @@ export function GroupsPage() {
     const g = allGroups.find((item) => item.id === groupId);
     if (!g) return;
 
+    const nowIso = new Date().toISOString();
     if (g.members.includes(currentUser.id)) {
       g.members = g.members.filter((id) => id !== currentUser.id);
     } else {
-      g.members.push(currentUser.id);
+      g.members = Array.from(new Set([...g.members, currentUser.id]));
+      if (g.creatorId && g.creatorId !== currentUser.id) {
+        db.addNotification({
+          id: `notif_group_join_${groupId}_${currentUser.id}_${Date.now()}`,
+          userId: g.creatorId,
+          actor: {
+            id: currentUser.id,
+            name: currentUser.name,
+            avatar: currentUser.avatar,
+          },
+          type: 'group_invite',
+          content: `joined your group "${g.name}".`,
+          targetId: g.id,
+          read: false,
+          createdAt: nowIso,
+        });
+        refreshNotifications();
+      }
     }
+    g.updatedAt = nowIso;
     db.saveGroups(allGroups);
     setGroups([...allGroups]);
   };

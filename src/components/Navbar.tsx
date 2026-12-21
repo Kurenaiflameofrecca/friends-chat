@@ -47,6 +47,8 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
     logout,
     setSelectedProfileUser,
     openLiveStream,
+    openPage,
+    users,
   } = useAuth();
 
   const [showUserMenu, setShowUserMenu] = useState(false);
@@ -317,6 +319,18 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
                             setActiveTab('messenger');
                           } else if (notif.type === 'live') {
                             openLiveStream(notif.targetId);
+                          } else if (notif.type === 'page_follow' && notif.targetId) {
+                            openPage(notif.targetId);
+                          } else if (notif.type === 'follow') {
+                            const actorUser = users.find((u) => u.id === (notif.targetId || notif.actor.id));
+                            if (actorUser) {
+                              setSelectedProfileUser(actorUser);
+                              setActiveTab('profile');
+                            } else {
+                              setActiveTab('friends');
+                            }
+                          } else if (notif.type === 'group_invite') {
+                            setActiveTab('groups');
                           } else if (notif.type === 'friend_request' || notif.type === 'friend_accept') {
                             setActiveTab('friends');
                           } else {

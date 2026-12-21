@@ -107,13 +107,19 @@ interface AuthContextType {
   setSelectedProfileUser: (user: User | null) => void;
   activeConversationId: string | null;
   setActiveConversationId: (id: string | null) => void;
+  selectedPageId: string | null;
+  setSelectedPageId: (id: string | null) => void;
+  openPage: (pageId: string) => void;
   watchLiveStreamId: string | null;
   setWatchLiveStreamId: (id: string | null) => void;
   openLiveStream: (streamId?: string) => void;
   notifyUsersWentLive: (streamId: string, title: string, audience: 'public' | 'friends' | 'only_me') => void;
+  refreshNotifications: () => void;
   unreadMessagesCount: number;
   activeMessageToast: MessageToastData | null;
   dismissMessageToast: () => void;
+  activeSocialNotifToast: Notification | null;
+  dismissSocialNotifToast: () => void;
 
   login: (identifier: string, pass: string) => Promise<{ success: boolean; error?: string; user?: User }>;
   resetPassword: (identifier: string, newPass: string) => Promise<{ ok: boolean; error?: string }>;
@@ -290,10 +296,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
   const [selectedProfileUser, setSelectedProfileUser] = useState<User | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [selectedPageId, setSelectedPageId] = useState<string | null>(null);
   const [watchLiveStreamId, setWatchLiveStreamId] = useState<string | null>(null);
   const [activeMessageToast, setActiveMessageToast] = useState<MessageToastData | null>(null);
+  const [activeSocialNotifToast, setActiveSocialNotifToast] = useState<Notification | null>(null);
 
   const seenMessageIdsRef = useRef<Set<string>>(new Set(db.getMessages().map(m => m.id)));
+  const seenNotificationIdsRef = useRef<Set<string>>(new Set(db.getNotifications().map(n => n.id)));
+  const hasInitializedNotifsRef = useRef(false);
+  const hasSeededCloudRef = useRef(false);
   const activeTabRef = useRef(activeTab);
   const activeConvRef = useRef(activeConversationId);
   const currentUserIdRef = useRef(currentUser.id);
@@ -356,6 +367,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const dismissMessageToast = useCallback(() => {
     setActiveMessageToast(null);
+  }, []);
+
+  const dismissSocialNotifToast = useCallback(() => {
+    setActiveSocialNotifToast(null);
+  }, []);
+
+  const openPage = useCallback((pageId: string) => {
+    setSelectedPageId(pageId);
+    setActiveTab('pages');
+  }, [setActiveTab]);
+
+  const refreshNotifications = useCallback(() => {
+    setNotifications(db.getNotifications());
   }, []);
 
   const showToastForUnreadMessage = useCallback((userId: string) => {
@@ -701,15 +725,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.notifications) && cloudData.notifications.length > 0) {
+          if (Array.isArray(cloudData.notifications)) {
+            const incomingNotifs = (cloudData.notifications as Notification[]).filter(
+              (n) => n && n.id && !deletedItemSet.has(n.id)
+            );
             const localNotifs = db.getNotifications();
-            if (JSON.stringify(localNotifs) !== JSON.stringify(cloudData.notifications)) {
-              db.saveNotifications(cloudData.notifications as never, false);
-              changed = true;
+            if (cloudData.initialized || incomingNotifs.length > 0) {
+              if (JSON.stringify(localNotifs) !== JSON.stringify(incomingNotifs)) {
+                db.saveNotifications(incomingNotifs, false);
+                changed = true;
+              }
+            }
+
+            if (!hasInitializedNotifsRef.current) {
+              incomingNotifs.forEach((n) => seenNotificationIdsRef.current.add(n.id));
+              hasInitializedNotifsRef.current = true;
+            } else if (isAuthenticatedRef.current) {
+              const newSocialNotifs = incomingNotifs.filter(
+                (n) =>
+                  !seenNotificationIdsRef.current.has(n.id) &&
+                  n.userId === uid &&
+                  n.actor?.id !== uid &&
+                  !n.read &&
+                  n.type !== 'message'
+              );
+              incomingNotifs.forEach((n) => seenNotificationIdsRef.current.add(n.id));
+
+              if (newSocialNotifs.length > 0) {
+                const newest = newSocialNotifs[0];
+                const prefs = getUserSettings(uid);
+                if (!prefs.doNotDisturb) {
+                  setActiveSocialNotifToast(newest);
+                  if (prefs.messageSound) {
+                    playMessageChime(prefs.soundStyle, prefs.soundVolume);
+                  }
+                }
+              }
             }
           }
 
-          if (Array.isArray(cloudData.stories) && cloudData.stories.length > 0) {
+          if (Array.isArray(cloudData.stories) && (cloudData.initialized || cloudData.stories.length > 0)) {
             const incoming = (cloudData.stories as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getStories();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -718,7 +773,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.reels) && cloudData.reels.length > 0) {
+          if (Array.isArray(cloudData.reels) && (cloudData.initialized || cloudData.reels.length > 0)) {
             const incoming = (cloudData.reels as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getReels();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -727,7 +782,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.groups) && cloudData.groups.length > 0) {
+          if (Array.isArray(cloudData.groups) && (cloudData.initialized || cloudData.groups.length > 0)) {
             const incoming = (cloudData.groups as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getGroups();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -736,7 +791,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.pages) && cloudData.pages.length > 0) {
+          if (Array.isArray(cloudData.pages) && (cloudData.initialized || cloudData.pages.length > 0)) {
             const incoming = (cloudData.pages as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getPages();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -745,7 +800,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.events) && cloudData.events.length > 0) {
+          if (Array.isArray(cloudData.events) && (cloudData.initialized || cloudData.events.length > 0)) {
             const incoming = (cloudData.events as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getEvents();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -754,7 +809,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.marketplace) && cloudData.marketplace.length > 0) {
+          if (Array.isArray(cloudData.marketplace) && (cloudData.initialized || cloudData.marketplace.length > 0)) {
             const incoming = (cloudData.marketplace as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getMarketplace();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -763,7 +818,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          if (Array.isArray(cloudData.reports) && cloudData.reports.length > 0) {
+          if (Array.isArray(cloudData.reports) && (cloudData.initialized || cloudData.reports.length > 0)) {
             const incoming = (cloudData.reports as Array<{ id: string }>).filter((x) => !deletedItemSet.has(x.id));
             const local = db.getReports();
             if (JSON.stringify(local) !== JSON.stringify(incoming)) {
@@ -772,12 +827,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           }
 
-          // Seed empty server collections once so new devices get current local state immediately
-          const serverNeedsSeed =
-            (!Array.isArray(cloudData.posts) || cloudData.posts.length === 0) ||
-            (!Array.isArray(cloudData.groups) || cloudData.groups.length === 0) ||
-            (!Array.isArray(cloudData.pages) || cloudData.pages.length === 0);
-          if (serverNeedsSeed) {
+          // Only seed the server ONCE if it has never been initialized before (prevents stale overwrites)
+          if (cloudData.initialized === false && !hasSeededCloudRef.current) {
+            hasSeededCloudRef.current = true;
             db.pushCloudStore();
           }
 
@@ -840,6 +892,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch {
           // Ignore malformed SSE payload
         }
+      });
+      es.addEventListener('cloud', () => {
+        void fetchServerSync();
       });
     }
 
@@ -1896,8 +1951,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const clearReadNotifications = () => {
-    const notifs = db.getNotifications().filter(n => !(n.userId === currentUser.id && n.read));
-    db.saveNotifications(notifs);
+    const all = db.getNotifications();
+    const toRemove = all.filter(n => n.userId === currentUser.id && n.read).map(n => n.id);
+    if (toRemove.length > 0) {
+      db.recordDeletedItemIds(toRemove);
+    }
+    const remaining = all.filter(n => !(n.userId === currentUser.id && n.read));
+    db.saveNotifications(remaining);
     refreshData();
   };
 
@@ -2029,13 +2089,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSelectedProfileUser,
       activeConversationId,
       setActiveConversationId,
+      selectedPageId,
+      setSelectedPageId,
+      openPage,
       watchLiveStreamId,
       setWatchLiveStreamId,
       openLiveStream,
       notifyUsersWentLive,
+      refreshNotifications,
       unreadMessagesCount,
       activeMessageToast,
       dismissMessageToast,
+      activeSocialNotifToast,
+      dismissSocialNotifToast,
       login,
       resetPassword,
       register,

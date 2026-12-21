@@ -30,6 +30,7 @@ export interface User {
   statusNote?: string;
   statusNoteUpdatedAt?: string;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type ReactionType = 'like' | 'love' | 'haha' | 'wow' | 'sad' | 'angry';
@@ -199,6 +200,7 @@ export interface Group {
   creatorId: string;
   members: string[]; // user IDs
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Page {
@@ -211,6 +213,7 @@ export interface Page {
   creatorId: string;
   followers: string[]; // user IDs
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface ReelComment {
