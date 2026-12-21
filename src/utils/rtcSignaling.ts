@@ -63,15 +63,32 @@ class RTCSignalingClient {
   private reconnectAttempts = 0;
   private lastWsActivityAt = 0;
   private highPriorityMode = false;
+  private activeCallMode = false;
+  private activeLiveMode = false;
+  private activeCallId: string | null = null;
 
-  public setActiveCallMode(active: boolean) {
-    this.highPriorityMode = active;
+  public setActiveCallId(callId: string | null) {
+    this.activeCallId = callId;
+  }
+
+  private syncHighPriority(active: boolean) {
+    this.highPriorityMode = this.activeCallMode || this.activeLiveMode;
     if (active && this.userId) {
       void this.pollOnce();
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
         this.connectWebSocket();
       }
     }
+  }
+
+  public setActiveCallMode(active: boolean) {
+    this.activeCallMode = active;
+    this.syncHighPriority(active);
+  }
+
+  public setActiveLiveMode(active: boolean) {
+    this.activeLiveMode = active;
+    this.syncHighPriority(active);
   }
 
   public start(userId: string) {
@@ -138,6 +155,9 @@ class RTCSignalingClient {
   public stop() {
     this.userId = '';
     this.highPriorityMode = false;
+    this.activeCallMode = false;
+    this.activeLiveMode = false;
+    this.activeCallId = null;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -188,7 +208,7 @@ class RTCSignalingClient {
     };
   }
 
-  public send(msg: RTCSignalBase) {
+  public send(msg: RTCSignalBase, options?: { keepalive?: boolean }) {
     const signalId =
       msg.signalId || `sig_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const enriched: RTCSignalBase = { ...msg, signalId };
@@ -216,18 +236,19 @@ class RTCSignalingClient {
       }
     }
 
-    // 3. HTTP fallback for call & live signaling so half-open mobile sockets never drop ICE/SDP/invites
+    // 3. HTTP fallback for ALL call & live signaling (including live-ice!) so half-open mobile sockets never drop ICE/SDP/invites/end
     const isReliableSignal =
-      enriched.type.startsWith('call-') ||
-      enriched.type === 'live-watch-request' ||
-      enriched.type === 'live-offer' ||
-      enriched.type === 'live-answer';
+      enriched.type.startsWith('call-') || enriched.type.startsWith('live-');
 
     if (!sentViaWs || isReliableSignal) {
+      const useKeepalive = Boolean(
+        options?.keepalive || enriched.type === 'call-end' || enriched.type === 'call-reject'
+      );
       void fetch('/api/calls/signal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ signalId, signal: enriched }),
+        keepalive: useKeepalive,
       }).catch(() => {});
     }
   }
@@ -311,14 +332,35 @@ class RTCSignalingClient {
   private async pollOnce() {
     if (!this.userId) return;
     const uid = this.userId;
+    const trackedCallId = this.activeCallId;
     try {
-      const res = await fetch(`/api/calls/poll?userId=${encodeURIComponent(uid)}&_=${Date.now()}`);
+      const callQuery = trackedCallId ? `&callId=${encodeURIComponent(trackedCallId)}` : '';
+      const res = await fetch(`/api/calls/poll?userId=${encodeURIComponent(uid)}${callQuery}&_=${Date.now()}`);
       if (!res.ok) return;
-      const body = (await res.json()) as { signals?: RTCSignalBase[] };
+      const body = (await res.json()) as {
+        signals?: RTCSignalBase[];
+        endedCallIds?: string[];
+        endedReason?: 'ended' | 'rejected' | null;
+      };
       if (Array.isArray(body.signals)) {
         for (const sig of body.signals) {
           this.dispatchIncoming(sig);
         }
+      }
+      if (
+        trackedCallId &&
+        Array.isArray(body.endedCallIds) &&
+        body.endedCallIds.includes(trackedCallId) &&
+        this.activeCallId === trackedCallId
+      ) {
+        this.dispatchIncoming({
+          type: body.endedReason === 'rejected' ? 'call-reject' : 'call-end',
+          signalId: `srv_ended_${trackedCallId}`,
+          callId: trackedCallId,
+          fromUserId: '',
+          toUserId: uid,
+          sentAt: Date.now(),
+        });
       }
     } catch {
       // Ignore network poll blip

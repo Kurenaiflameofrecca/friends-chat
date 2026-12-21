@@ -38,6 +38,7 @@ import {
   LiveStreamSession,
   addLiveComment,
   addLiveReaction,
+  applyCloudLiveStreams,
   canViewLiveStream,
   createLiveStream,
   deleteLiveStream,
@@ -107,6 +108,10 @@ export function LiveVideoPage() {
   const [sharedReplayFeedId, setSharedReplayFeedId] = useState<string | null>(null);
   const [remoteLiveStream, setRemoteLiveStream] = useState<MediaStream | null>(null);
   const [liveAudioBlocked, setLiveAudioBlocked] = useState(false);
+  const [liveConnState, setLiveConnState] = useState<'connecting' | 'connected' | 'reconnecting' | 'fallback'>('connecting');
+  const [liveRetryNonce, setLiveRetryNonce] = useState(0);
+  const [fallbackFrameUrl, setFallbackFrameUrl] = useState('');
+  const [hostHasNoMedia, setHostHasNoMedia] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewerVideoRef = useRef<HTMLVideoElement>(null);
@@ -121,6 +126,10 @@ export function LiveVideoPage() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   const activeHostStreamIdRef = useRef<string | null>(null);
+  const viewingStreamIdRef = useRef<string | null>(null);
+  const lastOfferAtRef = useRef<number>(0);
+  const fallbackBlobUrlRef = useRef<string>('');
+  const frameUploadingRef = useRef<boolean>(false);
   const autoSavePostRef = useRef<boolean>(autoSavePost);
   const compositeTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -145,6 +154,38 @@ export function LiveVideoPage() {
   useEffect(() => {
     activeHostStreamIdRef.current = activeHostStreamId;
   }, [activeHostStreamId]);
+
+  useEffect(() => {
+    viewingStreamIdRef.current = viewingStreamId;
+  }, [viewingStreamId]);
+
+  // Keep fast HTTP fallback signaling active whenever hosting or watching a live stream
+  useEffect(() => {
+    const active = Boolean(activeHostStreamId || viewingStreamId);
+    rtcSignaling.setActiveLiveMode(active);
+    return () => {
+      rtcSignaling.setActiveLiveMode(false);
+    };
+  }, [activeHostStreamId, viewingStreamId]);
+
+  // Immediately pull latest live streams from server when opening Live Video page
+  const syncLiveFromServer = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/cloud/data?_=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as { liveStreams?: LiveStreamSession[] };
+      if (Array.isArray(data?.liveStreams)) {
+        applyCloudLiveStreams(data.liveStreams);
+        setStreams(getLiveStreams());
+      }
+    } catch {
+      // Ignore transient network error
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncLiveFromServer();
+  }, [syncLiveFromServer]);
 
   useEffect(() => {
     autoSavePostRef.current = autoSavePost;
@@ -249,9 +290,12 @@ export function LiveVideoPage() {
         void videoRef.current.play().catch(() => {});
       }
       connectStreamToAudioMixer(mediaStream);
-      // Propagate updated camera/screen video & audio tracks to any watching viewers
-      for (const pc of hostPeersRef.current.values()) {
+      // Propagate updated camera/screen video & audio tracks to any watching viewers (and renegotiate if new track kind added)
+      const currentHostStreamId = activeHostStreamIdRef.current;
+      for (const [viewerId, pc] of hostPeersRef.current.entries()) {
+        if (pc.signalingState === 'closed') continue;
         const senders = pc.getSenders();
+        let needsRenegotiate = false;
         mediaStream.getTracks().forEach((track) => {
           const matchingSender = senders.find((s) => s.track?.kind === track.kind);
           if (matchingSender) {
@@ -259,14 +303,37 @@ export function LiveVideoPage() {
           } else {
             try {
               pc.addTrack(track, mediaStream);
+              needsRenegotiate = true;
             } catch {
               // Ignore
             }
           }
         });
+        if (needsRenegotiate && currentHostStreamId) {
+          void (async () => {
+            try {
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              const sdp = pc.localDescription
+                ? { type: pc.localDescription.type, sdp: pc.localDescription.sdp }
+                : offer;
+              rtcSignaling.send({
+                type: 'live-offer',
+                signalId: `loff_${currentHostStreamId}_${viewerId}_${Date.now()}`,
+                streamId: currentHostStreamId,
+                fromUserId: currentUser.id,
+                toUserId: viewerId,
+                sdp,
+                sentAt: Date.now(),
+              });
+            } catch {
+              // Ignore renegotiate failure
+            }
+          })();
+        }
       }
     },
-    [connectStreamToAudioMixer]
+    [connectStreamToAudioMixer, currentUser.id]
   );
 
   const [isRetryingCamera, setIsRetryingCamera] = useState(false);
@@ -567,13 +634,17 @@ export function LiveVideoPage() {
     if (!watchLiveStreamId) return;
     const latest = getLiveStreams();
     setStreams(latest);
+    // Always open the requested stream immediately even if cloud sync hasn't finished pulling it yet on mobile
+    setActiveHostStreamId(null);
+    activeHostStreamIdRef.current = null;
     if (latest.some((s) => s.id === watchLiveStreamId)) {
-      setActiveHostStreamId(null);
       incrementLiveViews(watchLiveStreamId);
-      setViewingStreamId(watchLiveStreamId);
     }
+    setViewingStreamId(watchLiveStreamId);
+    viewingStreamIdRef.current = watchLiveStreamId;
     setWatchLiveStreamId(null);
-  }, [watchLiveStreamId, setWatchLiveStreamId]);
+    void syncLiveFromServer();
+  }, [watchLiveStreamId, setWatchLiveStreamId, syncLiveFromServer]);
 
   // Auto-scroll live chat
   const focusedStreamId = activeHostStreamId || viewingStreamId;
@@ -615,27 +686,50 @@ export function LiveVideoPage() {
   // Bind live WebRTC stream to viewer <video> and <audio> elements
   useEffect(() => {
     const hasRemoteVideo = Boolean(remoteLiveStream && remoteLiveStream.getVideoTracks().length > 0);
+    const hasRemoteAudio = Boolean(remoteLiveStream && remoteLiveStream.getAudioTracks().length > 0);
     if (viewerVideoRef.current) {
-      viewerVideoRef.current.srcObject = hasRemoteVideo ? remoteLiveStream : null;
+      const el = viewerVideoRef.current;
+      el.srcObject = hasRemoteVideo ? remoteLiveStream : null;
       if (hasRemoteVideo) {
-        void viewerVideoRef.current.play().catch(() => {});
+        // Attempt unmuted playback through the single <video> element first (most reliable on iOS/Android)
+        el.muted = false;
+        void el
+          .play()
+          .then(() => {
+            setLiveAudioBlocked(false);
+          })
+          .catch(() => {
+            el.muted = true;
+            void el.play().catch(() => {});
+            if (hasRemoteAudio) {
+              setLiveAudioBlocked(true);
+            }
+          });
       }
     }
     if (viewerAudioRef.current) {
-      viewerAudioRef.current.srcObject = remoteLiveStream || null;
-      if (remoteLiveStream && remoteLiveStream.getAudioTracks().length > 0) {
+      // Only use separate <audio> when audio-only (no video track) so we never double-play audio
+      viewerAudioRef.current.srcObject = !hasRemoteVideo && hasRemoteAudio ? remoteLiveStream : null;
+      if (!hasRemoteVideo && hasRemoteAudio) {
         void viewerAudioRef.current
           .play()
           .then(() => setLiveAudioBlocked(false))
           .catch(() => setLiveAudioBlocked(true));
-      } else {
+      } else if (!hasRemoteAudio) {
         setLiveAudioBlocked(false);
       }
     }
   }, [remoteLiveStream, viewingStreamId]);
 
   const handleUnlockLiveAudio = () => {
-    if (viewerAudioRef.current) {
+    if (viewerVideoRef.current && viewerVideoRef.current.srcObject) {
+      viewerVideoRef.current.muted = false;
+      void viewerVideoRef.current
+        .play()
+        .then(() => setLiveAudioBlocked(false))
+        .catch(() => {});
+    }
+    if (viewerAudioRef.current && viewerAudioRef.current.srcObject) {
       void viewerAudioRef.current
         .play()
         .then(() => setLiveAudioBlocked(false))
@@ -643,15 +737,140 @@ export function LiveVideoPage() {
     }
   };
 
-  // WebRTC signaling handler for Live Broadcast Host & Viewers
+  // Host: push lightweight live frame snapshot (~1 fps) as fallback for strict mobile firewalls/NAT
+  useEffect(() => {
+    if (!activeHostStreamId) return;
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+
+    const pushFrame = () => {
+      const hostStreamId = activeHostStreamIdRef.current;
+      const v = videoRef.current;
+      if (!hostStreamId || !ctx || !v || frameUploadingRef.current) return;
+      if (v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) return;
+
+      const st = compositeStateRef.current;
+      if (!st.cameraEnabled || st.sourceType === 'audio') return;
+
+      const targetW = Math.min(480, v.videoWidth);
+      const targetH = Math.max(1, Math.round((v.videoHeight / v.videoWidth) * targetW));
+      canvas.width = targetW;
+      canvas.height = targetH;
+
+      ctx.save();
+      ctx.filter = getFilterCss(st.filter);
+      if (st.mirror && st.sourceType === 'camera') {
+        ctx.translate(targetW, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(v, 0, 0, targetW, targetH);
+      ctx.restore();
+
+      frameUploadingRef.current = true;
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || blob.size < 100 || activeHostStreamIdRef.current !== hostStreamId) {
+            frameUploadingRef.current = false;
+            return;
+          }
+          void fetch(
+            `/api/live/frame?streamId=${encodeURIComponent(hostStreamId)}&hostId=${encodeURIComponent(currentUser.id)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'image/jpeg' },
+              body: blob,
+            }
+          )
+            .catch(() => {})
+            .finally(() => {
+              frameUploadingRef.current = false;
+            });
+        },
+        'image/jpeg',
+        0.58
+      );
+    };
+
+    pushFrame();
+    const interval = window.setInterval(pushFrame, 850);
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [activeHostStreamId, currentUser.id]);
+
+  // Viewer: poll live frame fallback while WebRTC video isn't connected yet so ANY user can watch in real time
+  const hasRemoteWebRtcVideo = Boolean(remoteLiveStream && remoteLiveStream.getVideoTracks().length > 0);
+  useEffect(() => {
+    const clearFallback = () => {
+      if (fallbackBlobUrlRef.current) {
+        URL.revokeObjectURL(fallbackBlobUrlRef.current);
+        fallbackBlobUrlRef.current = '';
+      }
+      setFallbackFrameUrl('');
+    };
+
+    if (
+      !viewingStreamId ||
+      !focusedStream ||
+      focusedStream.status !== 'live' ||
+      focusedStream.hostId === currentUser.id ||
+      (hasRemoteWebRtcVideo && liveConnState === 'connected')
+    ) {
+      clearFallback();
+      return;
+    }
+
+    let cancelled = false;
+    let fetching = false;
+    const sid = focusedStream.id;
+
+    const pullFrame = async () => {
+      if (cancelled || fetching) return;
+      fetching = true;
+      try {
+        const res = await fetch(`/api/live/frame/${encodeURIComponent(sid)}?_=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const blob = await res.blob();
+        if (cancelled || blob.size < 100) return;
+        const nextUrl = URL.createObjectURL(blob);
+        const prevUrl = fallbackBlobUrlRef.current;
+        fallbackBlobUrlRef.current = nextUrl;
+        setFallbackFrameUrl(nextUrl);
+        setLiveConnState((prev) => (prev === 'connected' ? prev : 'fallback'));
+        if (prevUrl) {
+          window.setTimeout(() => URL.revokeObjectURL(prevUrl), 400);
+        }
+      } catch {
+        // Ignore frame fetch blip
+      } finally {
+        fetching = false;
+      }
+    };
+
+    void pullFrame();
+    const timer = window.setInterval(() => {
+      void pullFrame();
+    }, 850);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [viewingStreamId, focusedStream?.id, focusedStream?.status, focusedStream?.hostId, currentUser.id, hasRemoteWebRtcVideo, liveConnState]);
+
+  // WebRTC signaling handler for Live Broadcast Host & Viewers (ref-safe so zero stale closures)
   useEffect(() => {
     const handleLiveSignal = async (raw: RTCSignalBase) => {
       if (!raw || raw.toUserId !== currentUser.id) return;
+      const myActiveHostId = activeHostStreamIdRef.current;
+      const myViewingId = viewingStreamIdRef.current;
 
       if (raw.type === 'live-watch-request') {
         const streamId = String(raw.streamId || '');
         const viewerId = String(raw.fromUserId || '');
-        if (!activeHostStreamId || streamId !== activeHostStreamId || !viewerId || viewerId === currentUser.id) {
+        if (!myActiveHostId || streamId !== myActiveHostId || !viewerId || viewerId === currentUser.id) {
           return;
         }
         if (typeof RTCPeerConnection === 'undefined') return;
@@ -665,20 +884,33 @@ export function LiveVideoPage() {
           }
         }
 
+        const localTracks = streamRef.current?.getTracks().filter((t) => t.readyState === 'live') || [];
+        if (localTracks.length === 0) {
+          rtcSignaling.send({
+            type: 'live-status',
+            signalId: `lstat_${streamId}_${viewerId}_${Date.now()}`,
+            streamId,
+            fromUserId: currentUser.id,
+            toUserId: viewerId,
+            status: 'no-media',
+            sentAt: Date.now(),
+          });
+          return;
+        }
+
         const pc = new RTCPeerConnection(RTC_CONFIG);
         hostPeersRef.current.set(viewerId, pc);
         hostPendingIceRef.current.set(viewerId, []);
 
-        if (streamRef.current) {
-          streamRef.current.getTracks().forEach((track) => {
-            pc.addTrack(track, streamRef.current as MediaStream);
-          });
-        }
+        localTracks.forEach((track) => {
+          pc.addTrack(track, streamRef.current as MediaStream);
+        });
 
         pc.onicecandidate = (event) => {
           if (event.candidate) {
             rtcSignaling.send({
               type: 'live-ice',
+              signalId: `lice_h_${streamId}_${viewerId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               streamId,
               fromUserId: currentUser.id,
               toUserId: viewerId,
@@ -697,6 +929,7 @@ export function LiveVideoPage() {
             : offer;
           rtcSignaling.send({
             type: 'live-offer',
+            signalId: `loff_${streamId}_${viewerId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             streamId,
             fromUserId: currentUser.id,
             toUserId: viewerId,
@@ -709,29 +942,54 @@ export function LiveVideoPage() {
       } else if (raw.type === 'live-answer') {
         const streamId = String(raw.streamId || '');
         const viewerId = String(raw.fromUserId || '');
-        if (!activeHostStreamId || streamId !== activeHostStreamId) return;
+        if (!myActiveHostId || streamId !== myActiveHostId) return;
         const pc = hostPeersRef.current.get(viewerId);
-        if (pc && raw.sdp) {
+        if (pc && raw.sdp && pc.signalingState !== 'closed') {
           try {
             await pc.setRemoteDescription(new RTCSessionDescription(raw.sdp as RTCSessionDescriptionInit));
             const pending = hostPendingIceRef.current.get(viewerId) || [];
             for (const ice of pending) {
-              await pc.addIceCandidate(new RTCIceCandidate(ice));
+              await pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
             }
             hostPendingIceRef.current.set(viewerId, []);
           } catch {
             // Ignore SDP race
           }
         }
+      } else if (raw.type === 'live-status') {
+        const streamId = String(raw.streamId || '');
+        if (!myViewingId || streamId !== myViewingId) return;
+        if (raw.status === 'no-media') {
+          setHostHasNoMedia(true);
+        }
+      } else if (raw.type === 'live-ended') {
+        const streamId = String(raw.streamId || '');
+        if (!myViewingId || streamId !== myViewingId) return;
+        closeViewerPeer();
+        void syncLiveFromServer();
       } else if (raw.type === 'live-offer') {
         const streamId = String(raw.streamId || '');
         const hostId = String(raw.fromUserId || '');
-        if (!viewingStreamId || streamId !== viewingStreamId || !raw.sdp) return;
+        if (!myViewingId || streamId !== myViewingId || !raw.sdp) return;
         if (typeof RTCPeerConnection === 'undefined') return;
 
+        lastOfferAtRef.current = Date.now();
+        setHostHasNoMedia(false);
         closeViewerPeer();
         const pc = new RTCPeerConnection(RTC_CONFIG);
         viewerPcRef.current = pc;
+
+        const syncConn = () => {
+          const ice = pc.iceConnectionState;
+          const conn = pc.connectionState;
+          if (ice === 'connected' || ice === 'completed' || conn === 'connected') {
+            setLiveConnState('connected');
+          } else if (ice === 'failed' || conn === 'failed' || ice === 'disconnected') {
+            setLiveConnState((prev) => (prev === 'fallback' ? prev : 'reconnecting'));
+          }
+        };
+        pc.oniceconnectionstatechange = syncConn;
+        pc.onconnectionstatechange = syncConn;
 
         const incomingStream = new MediaStream();
         pc.ontrack = (event) => {
@@ -746,12 +1004,16 @@ export function LiveVideoPage() {
             });
           }
           setRemoteLiveStream(new MediaStream(incomingStream.getTracks()));
+          if (incomingStream.getVideoTracks().length > 0 || incomingStream.getAudioTracks().length > 0) {
+            setLiveConnState('connected');
+          }
         };
 
         pc.onicecandidate = (event) => {
           if (event.candidate) {
             rtcSignaling.send({
               type: 'live-ice',
+              signalId: `lice_v_${streamId}_${currentUser.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               streamId,
               fromUserId: currentUser.id,
               toUserId: hostId,
@@ -765,7 +1027,7 @@ export function LiveVideoPage() {
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(raw.sdp as RTCSessionDescriptionInit));
           for (const ice of viewerPendingIceRef.current) {
-            await pc.addIceCandidate(new RTCIceCandidate(ice));
+            await pc.addIceCandidate(new RTCIceCandidate(ice)).catch(() => {});
           }
           viewerPendingIceRef.current = [];
           const answer = await pc.createAnswer();
@@ -775,6 +1037,7 @@ export function LiveVideoPage() {
             : answer;
           rtcSignaling.send({
             type: 'live-answer',
+            signalId: `lans_${streamId}_${currentUser.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             streamId,
             fromUserId: currentUser.id,
             toUserId: hostId,
@@ -790,7 +1053,7 @@ export function LiveVideoPage() {
         const candidate = raw.candidate as RTCIceCandidateInit | undefined;
         if (!candidate) return;
 
-        if (raw.role === 'viewer' && activeHostStreamId === streamId) {
+        if (raw.role === 'viewer' && myActiveHostId === streamId) {
           const pc = hostPeersRef.current.get(fromId);
           if (pc && pc.remoteDescription) {
             try {
@@ -803,7 +1066,7 @@ export function LiveVideoPage() {
             list.push(candidate);
             hostPendingIceRef.current.set(fromId, list);
           }
-        } else if (raw.role === 'host' && viewingStreamId === streamId) {
+        } else if (raw.role === 'host' && myViewingId === streamId) {
           if (viewerPcRef.current && viewerPcRef.current.remoteDescription) {
             try {
               await viewerPcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
@@ -820,9 +1083,9 @@ export function LiveVideoPage() {
     return rtcSignaling.subscribe((msg) => {
       void handleLiveSignal(msg);
     });
-  }, [activeHostStreamId, viewingStreamId, currentUser.id, closeViewerPeer]);
+  }, [currentUser.id, closeViewerPeer, syncLiveFromServer]);
 
-  // Viewer automatically requests live WebRTC feed when watching an active broadcast
+  // Viewer automatically requests live WebRTC feed & retries reliably while stream is live
   useEffect(() => {
     if (
       !viewingStreamId ||
@@ -831,12 +1094,19 @@ export function LiveVideoPage() {
       focusedStream.hostId === currentUser.id
     ) {
       closeViewerPeer();
+      setLiveConnState('connecting');
+      setHostHasNoMedia(false);
       return;
     }
+
+    setLiveConnState('connecting');
+    setHostHasNoMedia(false);
+    lastOfferAtRef.current = 0;
 
     const sendRequest = () => {
       rtcSignaling.send({
         type: 'live-watch-request',
+        signalId: `lreq_${focusedStream.id}_${currentUser.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         streamId: focusedStream.id,
         fromUserId: currentUser.id,
         toUserId: focusedStream.hostId,
@@ -845,39 +1115,34 @@ export function LiveVideoPage() {
     };
 
     sendRequest();
-    let retries = 0;
     const retryInterval = window.setInterval(() => {
       const pc = viewerPcRef.current;
-      if (
+      const connected =
         pc &&
         (pc.iceConnectionState === 'connected' ||
           pc.iceConnectionState === 'completed' ||
-          pc.connectionState === 'connected')
-      ) {
-        window.clearInterval(retryInterval);
-        return;
-      }
-      if (
+          pc.connectionState === 'connected');
+      if (connected) return;
+
+      const stuckConnecting =
         pc &&
-        pc.connectionState !== 'failed' &&
-        pc.connectionState !== 'closed' &&
-        pc.iceConnectionState !== 'failed'
-      ) {
-        return;
+        (pc.connectionState === 'connecting' || pc.connectionState === 'new') &&
+        lastOfferAtRef.current > 0 &&
+        Date.now() - lastOfferAtRef.current > 9000;
+
+      if (!pc || pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.iceConnectionState === 'failed' || stuckConnecting) {
+        if (stuckConnecting) {
+          closeViewerPeer();
+        }
+        sendRequest();
       }
-      if (retries >= 5) {
-        window.clearInterval(retryInterval);
-        return;
-      }
-      retries += 1;
-      sendRequest();
     }, 3500);
 
     return () => {
       window.clearInterval(retryInterval);
       closeViewerPeer();
     };
-  }, [viewingStreamId, focusedStream?.id, focusedStream?.status, focusedStream?.hostId, currentUser.id, closeViewerPeer]);
+  }, [viewingStreamId, focusedStream?.id, focusedStream?.status, focusedStream?.hostId, currentUser.id, closeViewerPeer, liveRetryNonce]);
 
   // Clean up host peers on unmount
   useEffect(() => {
@@ -1246,13 +1511,27 @@ export function LiveVideoPage() {
 
   const handleEndLive = async () => {
     if (isSavingReplay) return;
+    const endingId = activeHostStreamId;
+    // Notify all connected viewers immediately that the live stream ended
+    if (endingId) {
+      for (const viewerId of hostPeersRef.current.keys()) {
+        rtcSignaling.send({
+          type: 'live-ended',
+          signalId: `lend_${endingId}_${viewerId}_${Date.now()}`,
+          streamId: endingId,
+          fromUserId: currentUser.id,
+          toUserId: viewerId,
+          sentAt: Date.now(),
+        });
+      }
+      void fetch(`/api/live/frame/${encodeURIComponent(endingId)}`, { method: 'DELETE' }).catch(() => {});
+    }
     closeAllHostPeers();
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
     const elapsed = Math.max(1, Math.floor((Date.now() - liveStartRef.current) / 1000));
-    const endingId = activeHostStreamId;
     activeHostStreamIdRef.current = null;
     if (endingId) {
       setIsSavingReplay(true);
@@ -1480,16 +1759,35 @@ export function LiveVideoPage() {
                 </div>
               ) : (
                 <>
-                  <audio ref={viewerAudioRef} autoPlay playsInline className="hidden" />
+                  <audio ref={viewerAudioRef} autoPlay playsInline className="sr-only pointer-events-none" />
                   {!isViewingReplay && remoteLiveStream && remoteLiveStream.getVideoTracks().length > 0 ? (
                     <video
                       ref={viewerVideoRef}
                       autoPlay
                       playsInline
-                      muted
                       className="w-full h-full object-cover bg-black"
                       style={{ filter: getFilterCss(stageFilter) }}
                     />
+                  ) : !isViewingReplay && fallbackFrameUrl ? (
+                    <div className="relative w-full h-full bg-black flex items-center justify-center">
+                      <img
+                        src={fallbackFrameUrl}
+                        alt={`${focusedHostName} live broadcast`}
+                        className="w-full h-full object-contain bg-black"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLiveConnState('connecting');
+                          setLiveRetryNonce((n) => n + 1);
+                        }}
+                        className="absolute bottom-3.5 right-3.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/85 text-white text-[11px] font-semibold backdrop-blur-xs cursor-pointer"
+                        title="Try upgrading to HD video & audio"
+                      >
+                        <RefreshCw size={12} />
+                        Upgrade HD + Audio
+                      </button>
+                    </div>
                   ) : (
                     <div className="absolute inset-0 flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-gray-950 to-rose-950/60 p-6 text-center">
                       <div className="relative mb-4">
@@ -1507,21 +1805,40 @@ export function LiveVideoPage() {
                       <p className="text-gray-300 text-xs mt-1 max-w-md">
                         {isViewingReplay
                           ? focusedStream?.description || 'This broadcast ended without a saved video file. You can still browse comments, drop reactions, and see views below.'
+                          : hostHasNoMedia
+                          ? `${focusedHostName}'s camera/microphone is currently off or blocked. Waiting for their video feed...`
                           : remoteLiveStream
                           ? focusedStream?.description || 'Audio stream connected — listening live!'
+                          : liveConnState === 'reconnecting'
+                          ? 'Reconnecting to live video & audio...'
                           : 'Connecting to live video & audio...'}
                       </p>
-                      <div className="mt-4 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-gray-200 text-[11px] font-semibold backdrop-blur-xs">
-                        {isViewingReplay ? <Eye size={13} /> : focusedStream?.sourceType === 'screen' ? <Monitor size={13} /> : <Video size={13} />}
-                        <span>
-                          {isViewingReplay
-                            ? `${formatViewsCount(focusedViews)} • ${formatLiveDuration(focusedStream?.durationSec || 0)}`
-                            : focusedStream?.sourceType === 'screen'
-                            ? 'Screen Share Broadcast'
-                            : focusedStream?.sourceType === 'audio'
-                            ? 'Live Studio Audio'
-                            : 'Live Camera Broadcast'}
-                        </span>
+                      <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-gray-200 text-[11px] font-semibold backdrop-blur-xs">
+                          {isViewingReplay ? <Eye size={13} /> : focusedStream?.sourceType === 'screen' ? <Monitor size={13} /> : <Video size={13} />}
+                          <span>
+                            {isViewingReplay
+                              ? `${formatViewsCount(focusedViews)} • ${formatLiveDuration(focusedStream?.durationSec || 0)}`
+                              : focusedStream?.sourceType === 'screen'
+                              ? 'Screen Share Broadcast'
+                              : focusedStream?.sourceType === 'audio'
+                              ? 'Live Studio Audio'
+                              : 'Live Camera Broadcast'}
+                          </span>
+                        </div>
+                        {!isViewingReplay && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLiveConnState('connecting');
+                              setLiveRetryNonce((n) => n + 1);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
+                          >
+                            <RefreshCw size={12} />
+                            Reconnect Live
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}

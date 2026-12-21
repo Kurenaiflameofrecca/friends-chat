@@ -27,11 +27,12 @@ import {
   User as UserIcon,
   ShieldBan,
   ShieldCheck,
+  Film,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useCall } from '../context/CallContext';
 import { getUserSettings, saveUserSettings } from '../utils/settingsStore';
-import { MessageAudio, ReactionType } from '../types';
+import { MessageAudio, MessageVideo, ReactionType } from '../types';
 import { REACTIONS, getReactionOption } from '../components/ReactionPicker';
 import { uploadImageFile, extractImageFileFromClipboard } from '../utils/imageUpload';
 import {
@@ -39,8 +40,10 @@ import {
   validateAudioFile,
   uploadAudioBlob,
   formatAudioDuration,
+  formatFileSize,
   getBestRecorderMimeType,
 } from '../utils/audioUpload';
+import { isVideoFile, validateVideoFile, uploadVideoFile } from '../utils/videoUpload';
 import { ChatAudioPlayer } from '../components/ChatAudioPlayer';
 import { Avatar } from '../components/Avatar';
 
@@ -65,6 +68,8 @@ export function MessengerPage() {
   const [imagePreview, setImagePreview] = useState('');
   const [imageFileName, setImageFileName] = useState('');
   const [audioAttachment, setAudioAttachment] = useState<MessageAudio | null>(null);
+  const [videoAttachment, setVideoAttachment] = useState<MessageVideo | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [isUploadingMedia, setIsUploadingMedia] = useState(false);
   const [uploadingLabel, setUploadingLabel] = useState('Preparing file...');
   const [uploadError, setUploadError] = useState('');
@@ -86,6 +91,7 @@ export function MessengerPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const videoInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const filesMenuRef = useRef<HTMLDivElement>(null);
   const dragCounterRef = useRef(0);
@@ -202,6 +208,7 @@ export function MessengerPage() {
     .find((m) => m.marketplaceItem)?.marketplaceItem;
 
   const sharedPhotos = activeMessages.filter((m) => !m.isUnsent && m.image);
+  const sharedVideos = activeMessages.filter((m) => !m.isUnsent && m.video);
   const sharedAudios = activeMessages.filter((m) => !m.isUnsent && m.audio);
   const matchingInfoMessages = infoSearchQuery.trim()
     ? activeMessages.filter(
@@ -239,12 +246,16 @@ export function MessengerPage() {
     setImagePreview('');
     setImageFileName('');
     setAudioAttachment(null);
+    setVideoAttachment(null);
+    setUploadProgress(null);
     setUploadError('');
   };
 
   const handleAttachPhoto = async (file: File) => {
     setUploadError('');
     setAudioAttachment(null);
+    setVideoAttachment(null);
+    setUploadProgress(null);
     setUploadingLabel('Preparing photo...');
     setIsUploadingMedia(true);
     try {
@@ -258,6 +269,34 @@ export function MessengerPage() {
     }
   };
 
+  const handleAttachVideo = async (file: File) => {
+    setUploadError('');
+    const validationErr = validateVideoFile(file);
+    if (validationErr) {
+      setUploadError(validationErr);
+      return;
+    }
+    setImagePreview('');
+    setImageFileName('');
+    setAudioAttachment(null);
+    setVideoAttachment(null);
+    setUploadProgress(0);
+    setUploadingLabel('Uploading video...');
+    setIsUploadingMedia(true);
+    try {
+      const uploaded = await uploadVideoFile(file, (pct) => {
+        setUploadProgress(pct);
+        setUploadingLabel(pct < 100 ? `Uploading video... ${pct}%` : 'Processing video...');
+      });
+      setVideoAttachment(uploaded);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Failed to upload video.');
+    } finally {
+      setIsUploadingMedia(false);
+      setUploadProgress(null);
+    }
+  };
+
   const handleAttachAudio = async (file: File) => {
     setUploadError('');
     const validationErr = validateAudioFile(file);
@@ -267,7 +306,9 @@ export function MessengerPage() {
     }
     setImagePreview('');
     setImageFileName('');
-    setUploadingLabel('Loading music file...');
+    setVideoAttachment(null);
+    setUploadProgress(null);
+    setUploadingLabel('Uploading audio...');
     setIsUploadingMedia(true);
     try {
       const uploaded = await uploadAudioBlob(file, file.name, 'music');
@@ -289,6 +330,14 @@ export function MessengerPage() {
     const file = e.target.files?.[0];
     if (file) {
       void handleAttachPhoto(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleVideoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void handleAttachVideo(file);
     }
     e.target.value = '';
   };
@@ -337,7 +386,9 @@ export function MessengerPage() {
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
 
-    if (isAudioFile(file)) {
+    if (isVideoFile(file)) {
+      void handleAttachVideo(file);
+    } else if (isAudioFile(file)) {
       void handleAttachAudio(file);
     } else {
       void handleAttachPhoto(file);
@@ -374,7 +425,10 @@ export function MessengerPage() {
         const action = recordingActionRef.current;
         const durationSec = Math.max(1, (Date.now() - recordingStartTimeRef.current) / 1000);
         const chunks = [...audioChunksRef.current];
-        const finalMime = recorder.mimeType || mimeType || 'audio/webm';
+        const rawFinalMime = (recorder.mimeType || mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+        const finalMime = rawFinalMime.startsWith('video/')
+          ? rawFinalMime.replace('video/', 'audio/')
+          : rawFinalMime;
 
         stopRecordingResources();
 
@@ -402,6 +456,7 @@ export function MessengerPage() {
             } else {
               setImagePreview('');
               setImageFileName('');
+              setVideoAttachment(null);
               setAudioAttachment(audioData);
             }
           } catch (err) {
@@ -470,12 +525,15 @@ export function MessengerPage() {
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (isUploadingMedia || isRecording) return;
-    if ((!messageText.trim() && !imagePreview && !audioAttachment) || !activeConversationId) return;
+    if ((!messageText.trim() && !imagePreview && !audioAttachment && !videoAttachment) || !activeConversationId) return;
     sendMessage(
       activeConversationId,
       messageText,
       imagePreview || undefined,
-      audioAttachment || undefined
+      audioAttachment || undefined,
+      undefined,
+      undefined,
+      videoAttachment || undefined
     );
     setMessageText('');
     clearAttachment();
@@ -491,16 +549,23 @@ export function MessengerPage() {
       return name.toLowerCase().includes(searchQuery.toLowerCase());
     });
 
-  const hasAttachment = Boolean(imagePreview || audioAttachment);
+  const hasAttachment = Boolean(imagePreview || audioAttachment || videoAttachment);
 
   return (
     <div className="flex h-[calc(100vh-3.5rem)] bg-white dark:bg-gray-900">
-      {/* Hidden File Inputs for Photos and Music/Audio */}
+      {/* Hidden File Inputs for Photos, Videos, and Music/Audio */}
       <input
         ref={photoInputRef}
         type="file"
         accept="image/*"
         onChange={handlePhotoChange}
+        className="hidden"
+      />
+      <input
+        ref={videoInputRef}
+        type="file"
+        accept="video/*,.mp4,.mov,.webm,.m4v,.mkv,.3gp"
+        onChange={handleVideoChange}
         className="hidden"
       />
       <input
@@ -602,8 +667,8 @@ export function MessengerPage() {
             <div className="absolute inset-0 z-30 bg-blue-600/15 backdrop-blur-xs border-4 border-dashed border-blue-500 flex flex-col items-center justify-center pointer-events-none m-2 rounded-2xl">
               <div className="bg-white dark:bg-gray-900 px-6 py-5 rounded-2xl shadow-2xl flex flex-col items-center gap-2">
                 <UploadCloud size={36} className="text-blue-600" />
-                <p className="text-sm font-bold text-gray-900 dark:text-white">Drop photo or music here to attach</p>
-                <p className="text-xs text-gray-500 dark:text-gray-400">Images (JPG, PNG, GIF, WebP) or Audio (MP3, WAV, M4A, OGG)</p>
+                <p className="text-sm font-bold text-gray-900 dark:text-white">Drop photo, video, or audio here to attach</p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">Images, Videos (MP4, MOV, WebM), or Audio (MP3, WAV, M4A, OGG)</p>
               </div>
             </div>
           )}
@@ -714,8 +779,12 @@ export function MessengerPage() {
               const isMe = msg.senderId === currentUser.id;
               const isTopMsg = msgIdx < 2;
               const isImageOnly = Boolean(
-                msg.image && !msg.text?.trim() && !msg.audio && !msg.marketplaceItem && !msg.sharedPost
+                msg.image && !msg.text?.trim() && !msg.audio && !msg.video && !msg.marketplaceItem && !msg.sharedPost
               );
+              const isVideoOnly = Boolean(
+                msg.video && !msg.text?.trim() && !msg.image && !msg.audio && !msg.marketplaceItem && !msg.sharedPost
+              );
+              const isMediaOnly = isImageOnly || isVideoOnly;
               const reactionsMap = msg.reactions || {};
               const reactionEntries = Object.entries(reactionsMap) as [string, ReactionType][];
               const myReaction = reactionsMap[currentUser.id];
@@ -767,7 +836,7 @@ export function MessengerPage() {
                       {/* Bubble */}
                       <div
                         className={`rounded-2xl text-sm overflow-hidden ${
-                          isImageOnly
+                          isMediaOnly
                             ? 'bg-transparent'
                             : isMe
                             ? 'bg-blue-600 text-white rounded-br-xs px-3.5 py-2.5'
@@ -880,6 +949,36 @@ export function MessengerPage() {
                           </button>
                         )}
 
+                        {msg.video && (
+                          <div className={msg.text || msg.audio ? 'mb-2' : ''}>
+                            <div className="relative overflow-hidden rounded-xl bg-black border border-gray-200/80 dark:border-gray-700 shadow-sm max-w-[260px] sm:max-w-[300px]">
+                              <video
+                                src={msg.video.url}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                className="w-full max-h-[340px] object-contain bg-black"
+                              />
+                              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-gray-900/90 text-[10px] text-gray-200">
+                                <span className="truncate flex items-center gap-1">
+                                  <Film size={11} className="shrink-0 text-indigo-300" />
+                                  {msg.video.duration ? formatAudioDuration(msg.video.duration) : 'Video'}
+                                  {msg.video.size ? ` • ${formatFileSize(msg.video.size)}` : ''}
+                                </span>
+                                <a
+                                  href={msg.video.url}
+                                  download={msg.video.name || 'video.mp4'}
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="p-1 rounded hover:bg-white/15 text-white shrink-0"
+                                  title="Download video"
+                                >
+                                  <Download size={12} />
+                                </a>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
                         {msg.audio && (
                           <div className={msg.text ? 'mb-2' : ''}>
                             <ChatAudioPlayer audio={msg.audio} isMe={isMe} />
@@ -890,7 +989,7 @@ export function MessengerPage() {
 
                         <div
                           className={`text-[10px] mt-1 flex items-center gap-1 justify-end ${
-                            isImageOnly
+                            isMediaOnly
                               ? 'text-gray-400 pr-1'
                               : isMe
                               ? 'text-blue-200'
@@ -1097,10 +1196,56 @@ export function MessengerPage() {
                   <div className="w-12 h-12 rounded-xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center border border-gray-200 dark:border-gray-700 shrink-0">
                     <Loader2 size={20} className="text-blue-600 animate-spin" />
                   </div>
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate">{uploadingLabel}</p>
-                    <p className="text-[11px] text-gray-400">Please wait a moment</p>
+                    {uploadProgress !== null ? (
+                      <div className="w-full h-1.5 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-blue-600 transition-all duration-150"
+                          style={{ width: `${uploadProgress}%` }}
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-gray-400">Please wait a moment</p>
+                    )}
                   </div>
+                </>
+              ) : videoAttachment ? (
+                <>
+                  <div className="relative shrink-0">
+                    <video
+                      src={videoAttachment.url}
+                      muted
+                      playsInline
+                      preload="metadata"
+                      className="w-16 h-16 rounded-xl object-cover bg-black border border-gray-200 dark:border-gray-700 shadow-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={clearAttachment}
+                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-gray-900 text-white flex items-center justify-center shadow hover:bg-red-600 transition-colors cursor-pointer"
+                      title="Remove video"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate flex items-center gap-1">
+                      <Film size={12} className="text-indigo-500 shrink-0" />
+                      {videoAttachment.name || 'Video ready to send'}
+                    </p>
+                    <p className="text-[11px] text-gray-400">
+                      {videoAttachment.duration ? formatAudioDuration(videoAttachment.duration) : 'Video'}
+                      {videoAttachment.size ? ` • ${formatFileSize(videoAttachment.size)}` : ''} • Add a caption or press Send
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => videoInputRef.current?.click()}
+                    className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline px-2 py-1 cursor-pointer"
+                  >
+                    Change
+                  </button>
                 </>
               ) : audioAttachment ? (
                 <>
@@ -1263,6 +1408,23 @@ export function MessengerPage() {
                       type="button"
                       onClick={() => {
                         setIsFilesMenuOpen(false);
+                        videoInputRef.current?.click();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold text-gray-800 dark:text-gray-100 hover:bg-indigo-50 dark:hover:bg-gray-800 transition-colors cursor-pointer"
+                    >
+                      <span className="w-8 h-8 rounded-lg bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                        <Film size={16} />
+                      </span>
+                      <div>
+                        <p>Video</p>
+                        <p className="text-[10px] font-normal text-gray-400">MP4, MOV, WebM (up to 150 MB)</p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsFilesMenuOpen(false);
                         audioInputRef.current?.click();
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-xs font-semibold text-gray-800 dark:text-gray-100 hover:bg-violet-50 dark:hover:bg-gray-800 transition-colors cursor-pointer"
@@ -1305,6 +1467,16 @@ export function MessengerPage() {
 
               <button
                 type="button"
+                onClick={() => videoInputRef.current?.click()}
+                disabled={isUploadingMedia}
+                className="p-2 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-gray-800 rounded-full transition-all cursor-pointer disabled:opacity-50"
+                title="Send a video from your device"
+              >
+                <Film size={20} />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => audioInputRef.current?.click()}
                 disabled={isUploadingMedia}
                 className="hidden sm:flex p-2 text-violet-600 dark:text-violet-400 hover:bg-violet-50 dark:hover:bg-gray-800 rounded-full transition-all cursor-pointer disabled:opacity-50"
@@ -1316,11 +1488,9 @@ export function MessengerPage() {
               <input
                 type="text"
                 placeholder={
-                  audioAttachment
+                  videoAttachment || audioAttachment || imagePreview
                     ? 'Add a caption...'
-                    : imagePreview
-                    ? 'Add a caption...'
-                    : 'Message... (photo, music, or voice)'
+                    : 'Message... (photo, video, or voice)'
                 }
                 value={messageText}
                 onChange={(e) => setMessageText(e.target.value)}
@@ -1514,6 +1684,32 @@ export function MessengerPage() {
                 </div>
               )}
             </div>
+
+            {/* Shared Videos */}
+            {sharedVideos.length > 0 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold text-gray-700 dark:text-gray-300">Shared Videos</p>
+                  <span className="text-[11px] text-gray-400">{sharedVideos.length}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {sharedVideos.slice(-6).reverse().map((m) => (
+                    <div
+                      key={m.id}
+                      className="rounded-lg overflow-hidden bg-black border border-gray-200 dark:border-gray-700"
+                    >
+                      <video
+                        src={m.video?.url}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        className="w-full aspect-video object-cover bg-black"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Shared Voice & Music */}
             {sharedAudios.length > 0 && (

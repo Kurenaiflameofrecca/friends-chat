@@ -119,6 +119,16 @@ export interface MessageAudio {
   size?: number; // bytes
 }
 
+export interface MessageVideo {
+  url: string;
+  name: string;
+  mime?: string;
+  duration?: number; // seconds
+  size?: number; // bytes
+  width?: number;
+  height?: number;
+}
+
 export interface MessageMarketplaceItem {
   id: string;
   title: string;
@@ -135,6 +145,7 @@ export interface Message {
   text: string;
   image?: string;
   audio?: MessageAudio;
+  video?: MessageVideo;
   marketplaceItem?: MessageMarketplaceItem;
   sharedPost?: SharedPostSnapshot;
   reactions?: { [userId: string]: ReactionType };

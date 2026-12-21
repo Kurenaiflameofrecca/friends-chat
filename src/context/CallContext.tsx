@@ -209,6 +209,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
   }, [callStatus]);
   useEffect(() => {
     callIdRef.current = callId;
+    rtcSignaling.setActiveCallId(callId);
   }, [callId]);
   useEffect(() => {
     callTypeRef.current = callType;
@@ -462,9 +463,59 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     };
   }, [callStatus]);
 
-  const sendSignal = useCallback((msg: SignalMessage) => {
-    rtcSignaling.send(msg as unknown as RTCSignalBase);
+  const sendSignal = useCallback((msg: SignalMessage, options?: { keepalive?: boolean }) => {
+    rtcSignaling.send(msg as unknown as RTCSignalBase, options);
   }, []);
+
+  const sendTerminalSignal = useCallback(
+    (type: 'call-end' | 'call-reject', targetCallId: string, toUserId: string) => {
+      if (!targetCallId || !toUserId) return;
+      const fromUserId = currentUserIdRef.current;
+      const fire = () => {
+        sendSignal(
+          {
+            type,
+            signalId: `term_${type}_${targetCallId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            callId: targetCallId,
+            fromUserId,
+            toUserId,
+            sentAt: Date.now(),
+          },
+          { keepalive: true }
+        );
+      };
+      // Send immediately + two quick retries so cellular packet loss never leaves the other device stuck
+      fire();
+      window.setTimeout(fire, 600);
+      window.setTimeout(fire, 1500);
+    },
+    [sendSignal]
+  );
+
+  // If user closes or refreshes the tab during an active call, notify the peer immediately
+  useEffect(() => {
+    const handleUnload = () => {
+      if (statusRef.current !== 'idle' && callIdRef.current && peerRef.current) {
+        sendSignal(
+          {
+            type: statusRef.current === 'ringing' ? 'call-reject' : 'call-end',
+            signalId: `unload_${callIdRef.current}_${Date.now()}`,
+            callId: callIdRef.current,
+            fromUserId: currentUserIdRef.current,
+            toUserId: peerRef.current.id,
+            sentAt: Date.now(),
+          },
+          { keepalive: true }
+        );
+      }
+    };
+    window.addEventListener('pagehide', handleUnload);
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('pagehide', handleUnload);
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, [sendSignal]);
 
   const cleanupMediaAndRtc = useCallback(() => {
     stopRingTone();
@@ -525,6 +576,11 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     if (callIdRef.current) {
       finishedCallIdsRef.current.add(callIdRef.current);
     }
+    statusRef.current = 'idle';
+    callIdRef.current = null;
+    peerRef.current = null;
+    rtcSignaling.setActiveCallId(null);
+    rtcSignaling.setActiveCallMode(false);
     cleanupMediaAndRtc();
     setCallStatus('idle');
     setCallId(null);
@@ -760,13 +816,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         if (statusRef.current === 'calling' && callIdRef.current && peerRef.current) {
           const targetName = peerRef.current.name;
           const activeKind = callTypeRef.current === 'video' ? 'video call' : 'audio call';
-          sendSignal({
-            type: 'call-end',
-            callId: callIdRef.current,
-            fromUserId: currentUserIdRef.current,
-            toUserId: peerRef.current.id,
-            sentAt: Date.now(),
-          });
+          sendTerminalSignal('call-end', callIdRef.current, peerRef.current.id);
           logCallMessage('missed');
           resetCallState();
           showCallEndedNotice(`${targetName} did not answer — ${activeKind} ended automatically.`);
@@ -803,7 +853,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         ringCountdownIntervalRef.current = null;
       }
     };
-  }, [callStatus, logCallMessage, resetCallState, sendSignal, showCallEndedNotice]);
+  }, [callStatus, logCallMessage, resetCallState, sendSignal, sendTerminalSignal, showCallEndedNotice]);
 
   // Incoming signaling listener across WebSocket, HTTP polling, and browser tabs
   useEffect(() => {
@@ -913,8 +963,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         }
       } else if (msg.type === 'call-reject') {
         if (msg.toUserId !== myId) return;
+        const alreadyFinished = finishedCallIdsRef.current.has(msg.callId);
         finishedCallIdsRef.current.add(msg.callId);
         if (msg.callId !== callIdRef.current) return;
+        if (alreadyFinished && statusRef.current === 'idle') return;
         const peerName = peerRef.current?.name || 'User';
         if (isInitiatorRef.current) {
           logCallMessage('declined');
@@ -923,8 +975,10 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         showCallEndedNotice(`${peerName} declined the call.`);
       } else if (msg.type === 'call-end') {
         if (msg.toUserId !== myId) return;
+        const alreadyFinished = finishedCallIdsRef.current.has(msg.callId);
         finishedCallIdsRef.current.add(msg.callId);
         if (msg.callId !== callIdRef.current) return;
+        if (alreadyFinished && statusRef.current === 'idle') return;
         const wasRinging = statusRef.current === 'ringing';
         const peerName = peerRef.current?.name || 'Caller';
         if (isInitiatorRef.current && statusRef.current === 'connected') {
@@ -933,6 +987,8 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         resetCallState();
         if (wasRinging) {
           showCallEndedNotice(`Missed call from ${peerName}.`);
+        } else {
+          showCallEndedNotice(`Call ended.`);
         }
       } else if (msg.type === 'call-media-state') {
         if (msg.toUserId !== myId || msg.callId !== callIdRef.current) return;
@@ -1114,27 +1170,15 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
 
   const declineCall = useCallback(() => {
     if (callIdRef.current && peerRef.current) {
-      sendSignal({
-        type: 'call-reject',
-        callId: callIdRef.current,
-        fromUserId: currentUser.id,
-        toUserId: peerRef.current.id,
-        sentAt: Date.now(),
-      });
+      sendTerminalSignal('call-reject', callIdRef.current, peerRef.current.id);
     }
     resetCallState();
-  }, [currentUser.id, resetCallState, sendSignal]);
+  }, [resetCallState, sendTerminalSignal]);
 
   const endCall = useCallback(() => {
     const activeStatus = statusRef.current;
     if (callIdRef.current && peerRef.current) {
-      sendSignal({
-        type: 'call-end',
-        callId: callIdRef.current,
-        fromUserId: currentUser.id,
-        toUserId: peerRef.current.id,
-        sentAt: Date.now(),
-      });
+      sendTerminalSignal('call-end', callIdRef.current, peerRef.current.id);
     }
 
     if (activeStatus === 'connected') {
@@ -1144,7 +1188,7 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     }
 
     resetCallState();
-  }, [currentUser.id, logCallMessage, resetCallState, sendSignal]);
+  }, [logCallMessage, resetCallState, sendTerminalSignal]);
 
   const connectDemoPreview = useCallback(() => {
     if (statusRef.current !== 'calling') return;

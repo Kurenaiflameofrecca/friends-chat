@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { User, Post, Comment, Notification, Conversation, Message, MessageAudio, ReactionType } from '../types';
+import { User, Post, Comment, Notification, Conversation, Message, MessageAudio, MessageVideo, ReactionType } from '../types';
 import { db, FOUNDER_EMAIL } from '../services/db';
 import { getReactionOption } from '../components/ReactionPicker';
 import {
@@ -79,7 +79,7 @@ export interface MessageToastData {
   senderAvatar: string;
   preview: string;
   isImageOnly: boolean;
-  mediaType?: 'image' | 'voice' | 'music';
+  mediaType?: 'image' | 'voice' | 'music' | 'video';
   isOnline: boolean;
   createdAt: string;
 }
@@ -166,7 +166,8 @@ interface AuthContextType {
     image?: string,
     audio?: MessageAudio,
     marketplaceItem?: Message['marketplaceItem'],
-    sharedPost?: Message['sharedPost']
+    sharedPost?: Message['sharedPost'],
+    video?: MessageVideo
   ) => void;
   unsendMessage: (messageId: string) => void;
   reactToMessage: (messageId: string, reaction: ReactionType) => void;
@@ -406,6 +407,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const hasText = Boolean(latestIncoming.text?.trim());
     const mediaType: MessageToastData['mediaType'] = hasText
       ? undefined
+      : latestIncoming.video
+      ? 'video'
       : latestIncoming.audio
       ? latestIncoming.audio.type
       : latestIncoming.image
@@ -417,6 +420,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ? `Shared a post from ${latestIncoming.sharedPost.author.name}`
       : hasText
       ? latestIncoming.text
+      : latestIncoming.video
+      ? 'Sent you a video'
       : latestIncoming.audio
       ? latestIncoming.audio.type === 'music'
         ? latestIncoming.audio.name.replace(/\.(mp3|wav|m4a|ogg|aac|webm|flac|opus)$/i, '')
@@ -643,6 +648,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   const hasText = Boolean(myNewMsg.text?.trim());
                   const mediaType: MessageToastData['mediaType'] = hasText
                     ? undefined
+                    : myNewMsg.video
+                    ? 'video'
                     : myNewMsg.audio
                     ? myNewMsg.audio.type
                     : myNewMsg.image
@@ -654,6 +661,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     ? `Shared a post from ${myNewMsg.sharedPost.author.name}`
                     : hasText
                     ? myNewMsg.text
+                    : myNewMsg.video
+                    ? 'Sent you a video'
                     : myNewMsg.audio
                     ? myNewMsg.audio.type === 'music'
                       ? myNewMsg.audio.name.replace(/\.(mp3|wav|m4a|ogg|aac|webm|flac|opus)$/i, '')
@@ -938,6 +947,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const hasText = Boolean(myNewMsg.text?.trim());
             const mediaType: MessageToastData['mediaType'] = hasText
               ? undefined
+              : myNewMsg.video
+              ? 'video'
               : myNewMsg.audio
               ? myNewMsg.audio.type
               : myNewMsg.image
@@ -949,6 +960,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               ? `Shared a post from ${myNewMsg.sharedPost.author.name}`
               : hasText
               ? myNewMsg.text
+              : myNewMsg.video
+              ? 'Sent you a video'
               : myNewMsg.audio
               ? myNewMsg.audio.type === 'music'
                 ? myNewMsg.audio.name.replace(/\.(mp3|wav|m4a|ogg|aac|webm|flac|opus)$/i, '')
@@ -1753,7 +1766,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     image?: string,
     audio?: MessageAudio,
     marketplaceItem?: Message['marketplaceItem'],
-    sharedPost?: Message['sharedPost']
+    sharedPost?: Message['sharedPost'],
+    video?: MessageVideo
   ) => {
     const newMsg: Message = {
       id: `msg_${Date.now()}`,
@@ -1762,6 +1776,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       text,
       image,
       audio,
+      video,
       marketplaceItem,
       sharedPost,
       createdAt: new Date().toISOString(),
@@ -1781,6 +1796,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else if (text.trim()) {
         const snippet = text.trim().length > 40 ? `${text.trim().slice(0, 40)}...` : text.trim();
         notifContent = `sent you a message: "${snippet}"`;
+      } else if (video) {
+        notifContent = 'sent you a video.';
       } else if (audio) {
         if (audio.type === 'music') {
           const cleanName = audio.name.replace(/\.(mp3|wav|m4a|ogg|aac|webm|flac|opus)$/i, '');

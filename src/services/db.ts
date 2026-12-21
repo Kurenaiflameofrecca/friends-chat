@@ -1221,6 +1221,8 @@ export const db = {
         conv.lastMessage = `Shared a post from ${message.sharedPost.author.name}`;
       } else if (message.text?.trim()) {
         conv.lastMessage = message.text.trim();
+      } else if (message.video) {
+        conv.lastMessage = '🎥 Video';
       } else if (message.audio) {
         conv.lastMessage =
           message.audio.type === 'music'
@@ -1251,6 +1253,7 @@ export const db = {
     target.text = '';
     delete target.image;
     delete target.audio;
+    delete target.video;
     delete target.marketplaceItem;
     delete target.sharedPost;
     delete target.reactions;

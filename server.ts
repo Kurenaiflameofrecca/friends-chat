@@ -211,14 +211,24 @@ async function startServer() {
   const MIME_BY_EXT: Record<string, string> = {
     webm: 'video/webm',
     mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    mov: 'video/quicktime',
+    mkv: 'video/x-matroska',
+    '3gp': 'video/3gpp',
+    avi: 'video/x-msvideo',
     ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    opus: 'audio/opus',
     mp3: 'audio/mpeg',
     wav: 'audio/wav',
     m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    flac: 'audio/flac',
     png: 'image/png',
     jpg: 'image/jpeg',
     jpeg: 'image/jpeg',
     webp: 'image/webp',
+    gif: 'image/gif',
   };
 
   app.post(
@@ -233,20 +243,39 @@ async function startServer() {
         }
 
         const rawName = typeof req.query.name === 'string' ? req.query.name : `media_${Date.now()}`;
-        const rawMime =
+        const rawMime = (
           (typeof req.query.mime === 'string' && req.query.mime) ||
           (typeof req.headers['content-type'] === 'string' && req.headers['content-type']) ||
-          'video/webm';
+          ''
+        )
+          .toLowerCase()
+          .trim();
 
-        const baseName = rawName.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80) || `media_${Date.now()}`;
-        let ext = 'webm';
-        if (rawMime.includes('mp4')) ext = 'mp4';
-        else if (rawMime.includes('ogg')) ext = 'ogg';
-        else if (rawMime.includes('mpeg') || rawMime.includes('mp3')) ext = 'mp3';
-        else if (rawMime.includes('wav')) ext = 'wav';
-        else if (rawMime.includes('png')) ext = 'png';
-        else if (rawMime.includes('jpeg') || rawMime.includes('jpg')) ext = 'jpg';
-        else if (rawMime.includes('webp')) ext = 'webp';
+        const origExtMatch = /\.([a-z0-9]{2,5})$/i.exec(rawName.trim());
+        const origExt = origExtMatch ? origExtMatch[1].toLowerCase() : '';
+        const nameWithoutExt = origExtMatch ? rawName.slice(0, -origExtMatch[0].length) : rawName;
+        const baseName =
+          nameWithoutExt.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 72) || `media_${Date.now()}`;
+
+        let ext = origExt && MIME_BY_EXT[origExt] ? origExt : '';
+        if (!ext) {
+          if (rawMime.includes('quicktime')) ext = 'mov';
+          else if (rawMime.includes('x-matroska')) ext = 'mkv';
+          else if (rawMime.includes('3gpp')) ext = '3gp';
+          else if (rawMime.includes('audio/mp4') || rawMime.includes('x-m4a')) ext = 'm4a';
+          else if (rawMime.includes('mp4')) ext = 'mp4';
+          else if (rawMime.includes('opus')) ext = 'opus';
+          else if (rawMime.includes('ogg')) ext = 'ogg';
+          else if (rawMime.includes('aac')) ext = 'aac';
+          else if (rawMime.includes('flac')) ext = 'flac';
+          else if (rawMime.includes('mpeg') || rawMime.includes('mp3')) ext = 'mp3';
+          else if (rawMime.includes('wav')) ext = 'wav';
+          else if (rawMime.includes('png')) ext = 'png';
+          else if (rawMime.includes('jpeg') || rawMime.includes('jpg')) ext = 'jpg';
+          else if (rawMime.includes('webp')) ext = 'webp';
+          else if (rawMime.includes('gif')) ext = 'gif';
+          else ext = 'webm';
+        }
 
         if (!fs.existsSync(MEDIA_DIR)) {
           fs.mkdirSync(MEDIA_DIR, { recursive: true });
@@ -256,7 +285,13 @@ async function startServer() {
         const filePath = path.join(MEDIA_DIR, fileName);
         fs.writeFileSync(filePath, bodyBuf);
 
-        const cleanMime = rawMime.split(';')[0].trim() || MIME_BY_EXT[ext] || 'video/webm';
+        const mimeBase = rawMime.split(';')[0].trim();
+        const isGenericMime = !mimeBase || mimeBase === 'application/octet-stream' || mimeBase === 'binary/octet-stream';
+        let cleanMime = isGenericMime ? (MIME_BY_EXT[ext] || 'application/octet-stream') : mimeBase;
+        // Preserve explicit audio/* MIME for audio containers so Safari/iOS decodes voice notes properly
+        if (ext === 'm4a' && cleanMime.startsWith('video/')) cleanMime = 'audio/mp4';
+        if ((ext === 'webm' || ext === 'ogg') && mimeBase.startsWith('audio/')) cleanMime = mimeBase;
+
         try {
           fs.writeFileSync(`${filePath}.meta.json`, JSON.stringify({ mime: cleanMime }), 'utf-8');
         } catch {
@@ -1049,14 +1084,20 @@ async function startServer() {
   }
 
   const SIGNAL_TTL_MS = 45000;
+  const ENDED_CALL_TTL_MS = 120000;
   const userCallSockets = new Map<string, Set<WebSocket>>();
   const pendingCallSignals = new Map<string, QueuedSignal[]>();
   const seenSignalIds = new Map<string, number>();
+  const endedCallIds = new Map<string, { endedAt: number; reason: 'ended' | 'rejected'; fromUserId?: string }>();
 
   function pruneExpiredSignals() {
     const cutoff = Date.now() - SIGNAL_TTL_MS;
+    const endedCutoff = Date.now() - ENDED_CALL_TTL_MS;
     for (const [id, ts] of seenSignalIds.entries()) {
       if (ts < cutoff) seenSignalIds.delete(id);
+    }
+    for (const [cid, meta] of endedCallIds.entries()) {
+      if (meta.endedAt < endedCutoff) endedCallIds.delete(cid);
     }
     for (const [uid, queue] of pendingCallSignals.entries()) {
       const fresh = queue.filter((q) => q.queuedAt >= cutoff);
@@ -1077,6 +1118,36 @@ async function startServer() {
       return { ok: false, delivered: 0 };
     }
 
+    const signalType = typeof rawSignal.type === 'string' ? rawSignal.type : '';
+    const callId = typeof rawSignal.callId === 'string' ? rawSignal.callId.trim() : '';
+    const fromUserId = typeof rawSignal.fromUserId === 'string' ? rawSignal.fromUserId.trim() : undefined;
+
+    pruneExpiredSignals();
+
+    // Prevent delayed call-invite retries from resurrecting an already ended/rejected call
+    if (signalType === 'call-invite' && callId && endedCallIds.has(callId)) {
+      return { ok: true, delivered: 0 };
+    }
+
+    // Record terminal call states so mobile polling immediately drops lingering calls even if WS missed the packet
+    if (callId && (signalType === 'call-end' || signalType === 'call-reject')) {
+      endedCallIds.set(callId, {
+        endedAt: Date.now(),
+        reason: signalType === 'call-reject' ? 'rejected' : 'ended',
+        fromUserId,
+      });
+      // Purge any queued call-invite for this callId targeting the recipient
+      const existing = pendingCallSignals.get(toUserId);
+      if (existing && existing.length > 0) {
+        const filtered = existing.filter(
+          (q) => !(q.payload.type === 'call-invite' && q.payload.callId === callId)
+        );
+        if (filtered.length !== existing.length) {
+          pendingCallSignals.set(toUserId, filtered);
+        }
+      }
+    }
+
     const signalId =
       explicitSignalId ||
       (typeof rawSignal.signalId === 'string' && rawSignal.signalId) ||
@@ -1086,7 +1157,6 @@ async function startServer() {
       return { ok: true, delivered: 0 };
     }
     seenSignalIds.set(signalId, Date.now());
-    pruneExpiredSignals();
 
     const envelopePayload: Record<string, unknown> = { ...rawSignal, signalId };
     const wsFrame = JSON.stringify({ type: 'signal', signalId, data: envelopePayload });
@@ -1124,16 +1194,106 @@ async function startServer() {
     res.json(result);
   });
 
+  app.get('/api/calls/status', (req: Request, res: Response) => {
+    pruneExpiredSignals();
+    const callId = typeof req.query.callId === 'string' ? req.query.callId.trim() : '';
+    if (!callId) {
+      res.json({ ended: false });
+      return;
+    }
+    const meta = endedCallIds.get(callId);
+    res.json({
+      ended: Boolean(meta),
+      reason: meta?.reason || null,
+      endedAt: meta?.endedAt || null,
+    });
+  });
+
   app.get('/api/calls/poll', (req: Request, res: Response) => {
     const userId = typeof req.query.userId === 'string' ? req.query.userId.trim() : '';
+    const activeCallId = typeof req.query.callId === 'string' ? req.query.callId.trim() : '';
     if (!userId) {
-      res.json({ signals: [] });
+      res.json({ signals: [], endedCallIds: [] });
       return;
     }
     pruneExpiredSignals();
     const queue = pendingCallSignals.get(userId) || [];
     pendingCallSignals.delete(userId);
-    res.json({ signals: queue.map((q) => q.payload) });
+    const endedList: string[] = [];
+    if (activeCallId && endedCallIds.has(activeCallId)) {
+      endedList.push(activeCallId);
+    }
+    res.json({
+      signals: queue.map((q) => q.payload),
+      endedCallIds: endedList,
+      endedReason: activeCallId ? endedCallIds.get(activeCallId)?.reason || null : null,
+    });
+  });
+
+  // In-memory live broadcast frame relay (fallback so viewers on strict mobile NAT/firewall still see live video immediately)
+  interface LiveFrameEntry {
+    buffer: Buffer;
+    mime: string;
+    updatedAt: number;
+    seq: number;
+    hostId?: string;
+  }
+  const liveFrames = new Map<string, LiveFrameEntry>();
+  const LIVE_FRAME_TTL_MS = 20000;
+
+  function pruneLiveFrames() {
+    const cutoff = Date.now() - LIVE_FRAME_TTL_MS;
+    for (const [sid, entry] of liveFrames.entries()) {
+      if (entry.updatedAt < cutoff) liveFrames.delete(sid);
+    }
+  }
+
+  app.post(
+    '/api/live/frame',
+    express.raw({ type: ['image/jpeg', 'image/webp', 'image/png', 'application/octet-stream'], limit: '2mb' }),
+    (req: Request, res: Response) => {
+      const streamId = typeof req.query.streamId === 'string' ? req.query.streamId.trim() : '';
+      const hostId = typeof req.query.hostId === 'string' ? req.query.hostId.trim() : undefined;
+      const bodyBuf = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!streamId || !bodyBuf || bodyBuf.length < 100) {
+        res.status(400).json({ ok: false, error: 'Missing streamId or frame data' });
+        return;
+      }
+      pruneLiveFrames();
+      const rawMime = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : 'image/jpeg';
+      const mime = rawMime.split(';')[0].trim() || 'image/jpeg';
+      const prev = liveFrames.get(streamId);
+      const seq = (prev?.seq || 0) + 1;
+      liveFrames.set(streamId, {
+        buffer: bodyBuf,
+        mime: mime.startsWith('image/') ? mime : 'image/jpeg',
+        updatedAt: Date.now(),
+        seq,
+        hostId,
+      });
+      res.json({ ok: true, seq });
+    }
+  );
+
+  app.get('/api/live/frame/:streamId', (req: Request, res: Response) => {
+    pruneLiveFrames();
+    const streamId = String(req.params.streamId || '').trim();
+    const entry = liveFrames.get(streamId);
+    if (!entry) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('X-Live-Seq', String(entry.seq));
+    res.setHeader('X-Live-Updated', String(entry.updatedAt));
+    res.status(200).send(entry.buffer);
+  });
+
+  app.delete('/api/live/frame/:streamId', (req: Request, res: Response) => {
+    const streamId = String(req.params.streamId || '').trim();
+    if (streamId) liveFrames.delete(streamId);
+    res.json({ ok: true });
   });
 
   app.post('/api/sync/delete-user', (req: Request, res: Response) => {

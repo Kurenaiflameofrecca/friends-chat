@@ -1,4 +1,4 @@
-const CACHE_NAME = 'friendschat-v5';
+const CACHE_NAME = 'friendschat-v7';
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',

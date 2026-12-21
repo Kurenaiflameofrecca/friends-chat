@@ -12,6 +12,7 @@ import {
   UserPlus,
   UserCheck,
   Radio,
+  Video,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
@@ -239,6 +240,11 @@ export function MessageToast() {
                   <>
                     <Camera size={13} className="text-blue-500 shrink-0" />
                     <span>Sent you a photo</span>
+                  </>
+                ) : activeMessageToast.mediaType === 'video' ? (
+                  <>
+                    <Video size={13} className="text-indigo-500 shrink-0" />
+                    <span>Sent you a video</span>
                   </>
                 ) : activeMessageToast.mediaType === 'voice' ? (
                   <>

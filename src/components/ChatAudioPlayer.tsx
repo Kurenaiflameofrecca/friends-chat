@@ -79,6 +79,16 @@ export function ChatAudioPlayer({ audio, isMe = false, compact = false }: ChatAu
     }
   }, [audio.duration]);
 
+  // Reset state & reload media element whenever URL changes (important on iOS Safari)
+  useEffect(() => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    const el = audioRef.current;
+    if (el && resolvedUrl) {
+      el.load();
+    }
+  }, [resolvedUrl]);
+
   // Pause this player if another chat audio player starts
   useEffect(() => {
     const handleOtherPlay = (e: Event) => {
@@ -96,9 +106,13 @@ export function ChatAudioPlayer({ audio, isMe = false, compact = false }: ChatAu
     if (!el || !resolvedUrl) return;
 
     if (el.paused) {
+      setLoadError(false);
       window.dispatchEvent(new CustomEvent('fc:audio-play', { detail: playerId }));
-      void el.play().catch(() => {
+      void el.play().catch((err) => {
         setIsPlaying(false);
+        if (err && (err as DOMException).name !== 'AbortError') {
+          setLoadError(true);
+        }
       });
     } else {
       el.pause();
@@ -139,9 +153,15 @@ export function ChatAudioPlayer({ audio, isMe = false, compact = false }: ChatAu
           ref={audioRef}
           src={resolvedUrl}
           preload="metadata"
+          playsInline
           onLoadedMetadata={(e) => {
             const d = e.currentTarget.duration;
             if (d && Number.isFinite(d)) setDuration(d);
+            setLoadError(false);
+          }}
+          onError={() => {
+            setIsPlaying(false);
+            setLoadError(true);
           }}
           onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
           onPlay={() => setIsPlaying(true)}
