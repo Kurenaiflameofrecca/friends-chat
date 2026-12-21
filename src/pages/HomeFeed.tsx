@@ -25,7 +25,14 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { db } from '../services/db';
-import { canViewLiveStream, formatViewsCount, useLiveStreams } from '../utils/liveStore';
+import {
+  LiveStreamSession,
+  applyCloudLiveStreams,
+  canManageLiveStream,
+  canViewLiveStream,
+  formatViewsCount,
+  useLiveStreams,
+} from '../utils/liveStore';
 import { ReactionButton, ReactionSummary } from '../components/ReactionPicker';
 import { getUserSettings } from '../utils/settingsStore';
 import { Avatar } from '../components/Avatar';
@@ -61,6 +68,7 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: Creat
     setSelectedProfileUser,
     setActiveTab,
     openLiveStream,
+    removeLiveBroadcast,
     startConversation,
     setActiveConversationId,
     isRefreshingFeed,
@@ -77,10 +85,31 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: Creat
   const [feedFilter, setFeedFilter] = useState<FeedFilter>('all');
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
+  const [confirmDeleteLiveId, setConfirmDeleteLiveId] = useState<string | null>(null);
 
   const [editingNote, setEditingNote] = useState(false);
   const [noteInput, setNoteInput] = useState(currentUser.statusNote || '');
   const commentInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const syncLivesFromServer = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/cloud/data?_=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        liveStreams?: LiveStreamSession[];
+        deletedItemIds?: string[];
+      };
+      if (Array.isArray(data?.liveStreams)) {
+        applyCloudLiveStreams(data.liveStreams, data.deletedItemIds);
+      }
+    } catch {
+      // Ignore transient network error
+    }
+  }, []);
+
+  useEffect(() => {
+    void syncLivesFromServer();
+  }, [syncLivesFromServer]);
 
   const refreshStories = useCallback(() => {
     setStories(db.getStories());
@@ -112,8 +141,9 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: Creat
   useEffect(() => {
     if (feedRefreshNonce > 0) {
       refreshStories();
+      void syncLivesFromServer();
     }
-  }, [feedRefreshNonce, refreshStories]);
+  }, [feedRefreshNonce, refreshStories, syncLivesFromServer]);
 
   const userSettings = getUserSettings(currentUser.id);
   const blockedIds = userSettings.blockedUserIds;
@@ -226,12 +256,24 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: Creat
               const hostName = hostUser?.name || s.hostName;
               const hostAvatar = hostUser?.avatar ?? s.hostAvatar;
               const views = Math.max(s.views || 0, s.viewerCount || 1);
+              const canManage = canManageLiveStream(s, currentUser);
+              const isConfirming = confirmDeleteLiveId === s.id;
               return (
-                <button
+                <div
                   key={s.id}
-                  type="button"
-                  onClick={() => openLiveStream(s.id)}
-                  className="flex items-center gap-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-xs border border-white/20 rounded-xl p-2 pr-3 text-left transition-all cursor-pointer shrink-0 min-w-[230px] max-w-[290px]"
+                  onClick={() => {
+                    if (isConfirming) return;
+                    openLiveStream(s.id);
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      if (!isConfirming) openLiveStream(s.id);
+                    }
+                  }}
+                  className="relative flex items-center gap-2.5 bg-white/15 hover:bg-white/25 backdrop-blur-xs border border-white/20 rounded-xl p-2 pr-9 text-left transition-all cursor-pointer shrink-0 min-w-[235px] max-w-[300px]"
                 >
                   <div className="relative shrink-0">
                     <Avatar
@@ -256,7 +298,46 @@ export function HomeFeed({ onOpenCreatePost }: { onOpenCreatePost: (mode?: Creat
                       <span>{formatViewsCount(views)}</span>
                     </p>
                   </div>
-                </button>
+                  {canManage && (
+                    <div
+                      className="absolute top-1.5 right-1.5 flex items-center gap-1 z-10"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {isConfirming ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteLiveId(null);
+                              removeLiveBroadcast(s.id);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-white text-red-600 hover:bg-red-50 text-[10px] font-extrabold shadow cursor-pointer"
+                            title="Confirm delete live"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteLiveId(null)}
+                            className="p-0.5 rounded-md bg-black/40 hover:bg-black/60 text-white cursor-pointer"
+                            title="Cancel"
+                          >
+                            <X size={12} />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteLiveId(s.id)}
+                          className="p-1.5 rounded-lg bg-black/25 hover:bg-black/45 text-white/90 hover:text-white transition-colors cursor-pointer"
+                          title="Delete live broadcast"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               );
             })}
           </div>

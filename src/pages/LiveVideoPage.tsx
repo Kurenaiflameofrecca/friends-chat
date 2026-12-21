@@ -25,6 +25,7 @@ import {
   Download,
   Trash2,
   Volume2,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { RTC_CONFIG, RTCSignalBase, rtcSignaling } from '../utils/rtcSignaling';
@@ -39,9 +40,9 @@ import {
   addLiveComment,
   addLiveReaction,
   applyCloudLiveStreams,
+  canManageLiveStream,
   canViewLiveStream,
   createLiveStream,
-  deleteLiveStream,
   endLiveStream,
   formatLiveDuration,
   formatViewsCount,
@@ -72,6 +73,7 @@ export function LiveVideoPage() {
     users,
     createPost,
     upsertLivePost,
+    removeLiveBroadcast,
     setActiveTab,
     watchLiveStreamId,
     setWatchLiveStreamId,
@@ -111,8 +113,10 @@ export function LiveVideoPage() {
   const [liveAudioBlocked, setLiveAudioBlocked] = useState(false);
   const [liveConnState, setLiveConnState] = useState<'connecting' | 'connected' | 'reconnecting' | 'fallback'>('connecting');
   const [liveRetryNonce, setLiveRetryNonce] = useState(0);
+  const [isReconnecting, setIsReconnecting] = useState(false);
   const [fallbackFrameUrl, setFallbackFrameUrl] = useState('');
   const [hostHasNoMedia, setHostHasNoMedia] = useState(false);
+  const [confirmDeleteLiveId, setConfirmDeleteLiveId] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewerVideoRef = useRef<HTMLVideoElement>(null);
@@ -174,10 +178,20 @@ export function LiveVideoPage() {
     try {
       const res = await fetch(`/api/cloud/data?_=${Date.now()}`, { cache: 'no-store' });
       if (!res.ok) return;
-      const data = (await res.json()) as { liveStreams?: LiveStreamSession[] };
+      const data = (await res.json()) as {
+        liveStreams?: LiveStreamSession[];
+        deletedItemIds?: string[];
+      };
       if (Array.isArray(data?.liveStreams)) {
-        applyCloudLiveStreams(data.liveStreams);
-        setStreams(getLiveStreams());
+        applyCloudLiveStreams(data.liveStreams, data.deletedItemIds);
+        const latest = getLiveStreams();
+        setStreams(latest);
+        const deletedSet = new Set(Array.isArray(data.deletedItemIds) ? data.deletedItemIds : []);
+        const currentViewing = viewingStreamIdRef.current;
+        if (currentViewing && deletedSet.has(currentViewing)) {
+          setViewingStreamId(null);
+          viewingStreamIdRef.current = null;
+        }
       }
     } catch {
       // Ignore transient network error
@@ -223,6 +237,10 @@ export function LiveVideoPage() {
 
   const closeAllHostPeers = useCallback(() => {
     for (const pc of hostPeersRef.current.values()) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.oniceconnectionstatechange = null;
+      pc.onconnectionstatechange = null;
       try {
         pc.close();
       } catch {
@@ -235,12 +253,17 @@ export function LiveVideoPage() {
 
   const closeViewerPeer = useCallback(() => {
     if (viewerPcRef.current) {
+      const pc = viewerPcRef.current;
+      viewerPcRef.current = null;
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.oniceconnectionstatechange = null;
+      pc.onconnectionstatechange = null;
       try {
-        viewerPcRef.current.close();
+        pc.close();
       } catch {
         // Ignore close error
       }
-      viewerPcRef.current = null;
     }
     viewerPendingIceRef.current = [];
     setRemoteLiveStream(null);
@@ -684,9 +707,12 @@ export function LiveVideoPage() {
     };
   }, [viewingStreamId, focusedStream?.status, focusedStream?.recordingUrl]);
 
+  // Derived flag for whether WebRTC video track is active on the viewer
+  const hasRemoteWebRtcVideo = Boolean(remoteLiveStream && remoteLiveStream.getVideoTracks().length > 0);
+
   // Bind live WebRTC stream to viewer <video> and <audio> elements
   useEffect(() => {
-    const hasRemoteVideo = Boolean(remoteLiveStream && remoteLiveStream.getVideoTracks().length > 0);
+    const hasRemoteVideo = hasRemoteWebRtcVideo;
     const hasRemoteAudio = Boolean(remoteLiveStream && remoteLiveStream.getAudioTracks().length > 0);
     if (viewerVideoRef.current) {
       const el = viewerVideoRef.current;
@@ -720,7 +746,7 @@ export function LiveVideoPage() {
         setLiveAudioBlocked(false);
       }
     }
-  }, [remoteLiveStream, viewingStreamId]);
+  }, [remoteLiveStream, viewingStreamId, hasRemoteWebRtcVideo]);
 
   const handleUnlockLiveAudio = () => {
     if (viewerVideoRef.current && viewerVideoRef.current.srcObject) {
@@ -782,6 +808,11 @@ export function LiveVideoPage() {
               body: blob,
             }
           )
+            .then((res) => {
+              if (res.status === 410 && activeHostStreamIdRef.current === hostStreamId) {
+                void syncLiveFromServer();
+              }
+            })
             .catch(() => {})
             .finally(() => {
               frameUploadingRef.current = false;
@@ -797,10 +828,9 @@ export function LiveVideoPage() {
     return () => {
       window.clearInterval(interval);
     };
-  }, [activeHostStreamId, currentUser.id]);
+  }, [activeHostStreamId, currentUser.id, syncLiveFromServer]);
 
   // Viewer: poll live frame fallback while WebRTC video isn't connected yet so ANY user can watch in real time
-  const hasRemoteWebRtcVideo = Boolean(remoteLiveStream && remoteLiveStream.getVideoTracks().length > 0);
   useEffect(() => {
     const clearFallback = () => {
       if (fallbackBlobUrlRef.current) {
@@ -815,7 +845,7 @@ export function LiveVideoPage() {
       !focusedStream ||
       focusedStream.status !== 'live' ||
       focusedStream.hostId === currentUser.id ||
-      (hasRemoteWebRtcVideo && liveConnState === 'connected')
+      hasRemoteWebRtcVideo
     ) {
       clearFallback();
       return;
@@ -823,6 +853,7 @@ export function LiveVideoPage() {
 
     let cancelled = false;
     let fetching = false;
+    let missCount = 0;
     const sid = focusedStream.id;
 
     const pullFrame = async () => {
@@ -832,9 +863,21 @@ export function LiveVideoPage() {
         const res = await fetch(`/api/live/frame/${encodeURIComponent(sid)}?_=${Date.now()}`, {
           cache: 'no-store',
         });
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        if (res.status === 404 || res.status === 410) {
+          missCount += 1;
+          if (missCount >= 4) {
+            clearFallback();
+            if (res.status === 410) {
+              void syncLiveFromServer();
+            }
+          }
+          return;
+        }
+        if (!res.ok) return;
         const blob = await res.blob();
         if (cancelled || blob.size < 100) return;
+        missCount = 0;
         const nextUrl = URL.createObjectURL(blob);
         const prevUrl = fallbackBlobUrlRef.current;
         fallbackBlobUrlRef.current = nextUrl;
@@ -859,7 +902,7 @@ export function LiveVideoPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [viewingStreamId, focusedStream?.id, focusedStream?.status, focusedStream?.hostId, currentUser.id, hasRemoteWebRtcVideo, liveConnState]);
+  }, [viewingStreamId, focusedStream?.id, focusedStream?.status, focusedStream?.hostId, currentUser.id, hasRemoteWebRtcVideo, syncLiveFromServer]);
 
   // WebRTC signaling handler for Live Broadcast Host & Viewers (ref-safe so zero stale closures)
   useEffect(() => {
@@ -878,11 +921,16 @@ export function LiveVideoPage() {
 
         const existingPc = hostPeersRef.current.get(viewerId);
         if (existingPc) {
+          existingPc.onicecandidate = null;
+          existingPc.ontrack = null;
+          existingPc.oniceconnectionstatechange = null;
+          existingPc.onconnectionstatechange = null;
           try {
             existingPc.close();
           } catch {
             // Ignore
           }
+          hostPeersRef.current.delete(viewerId);
         }
 
         const localTracks = streamRef.current?.getTracks().filter((t) => t.readyState === 'live') || [];
@@ -902,6 +950,23 @@ export function LiveVideoPage() {
         const pc = new RTCPeerConnection(RTC_CONFIG);
         hostPeersRef.current.set(viewerId, pc);
         hostPendingIceRef.current.set(viewerId, []);
+
+        pc.onconnectionstatechange = () => {
+          if (
+            hostPeersRef.current.get(viewerId) === pc &&
+            (pc.connectionState === 'failed' || pc.connectionState === 'closed')
+          ) {
+            pc.onicecandidate = null;
+            pc.onconnectionstatechange = null;
+            hostPeersRef.current.delete(viewerId);
+            hostPendingIceRef.current.delete(viewerId);
+            try {
+              pc.close();
+            } catch {
+              // Ignore
+            }
+          }
+        };
 
         localTracks.forEach((track) => {
           pc.addTrack(track, streamRef.current as MediaStream);
@@ -981,10 +1046,12 @@ export function LiveVideoPage() {
         viewerPcRef.current = pc;
 
         const syncConn = () => {
+          if (viewerPcRef.current !== pc) return;
           const ice = pc.iceConnectionState;
           const conn = pc.connectionState;
           if (ice === 'connected' || ice === 'completed' || conn === 'connected') {
             setLiveConnState('connected');
+            setIsReconnecting(false);
           } else if (ice === 'failed' || conn === 'failed' || ice === 'disconnected') {
             setLiveConnState((prev) => (prev === 'fallback' ? prev : 'reconnecting'));
           }
@@ -994,6 +1061,7 @@ export function LiveVideoPage() {
 
         const incomingStream = new MediaStream();
         pc.ontrack = (event) => {
+          if (viewerPcRef.current !== pc) return;
           if (event.track && !incomingStream.getTracks().some((t) => t.id === event.track.id)) {
             incomingStream.addTrack(event.track);
           }
@@ -1007,6 +1075,7 @@ export function LiveVideoPage() {
           setRemoteLiveStream(new MediaStream(incomingStream.getTracks()));
           if (incomingStream.getVideoTracks().length > 0 || incomingStream.getAudioTracks().length > 0) {
             setLiveConnState('connected');
+            setIsReconnecting(false);
           }
         };
 
@@ -1127,11 +1196,19 @@ export function LiveVideoPage() {
 
       const stuckConnecting =
         pc &&
-        (pc.connectionState === 'connecting' || pc.connectionState === 'new') &&
+        (pc.connectionState === 'connecting' ||
+          pc.connectionState === 'new' ||
+          pc.iceConnectionState === 'disconnected') &&
         lastOfferAtRef.current > 0 &&
-        Date.now() - lastOfferAtRef.current > 9000;
+        Date.now() - lastOfferAtRef.current > 8000;
 
-      if (!pc || pc.connectionState === 'failed' || pc.connectionState === 'closed' || pc.iceConnectionState === 'failed' || stuckConnecting) {
+      if (
+        !pc ||
+        pc.connectionState === 'failed' ||
+        pc.connectionState === 'closed' ||
+        pc.iceConnectionState === 'failed' ||
+        stuckConnecting
+      ) {
         if (stuckConnecting) {
           closeViewerPeer();
         }
@@ -1145,6 +1222,19 @@ export function LiveVideoPage() {
     };
   }, [viewingStreamId, focusedStream?.id, focusedStream?.status, focusedStream?.hostId, currentUser.id, closeViewerPeer, liveRetryNonce]);
 
+  const handleReconnectLive = useCallback(() => {
+    setIsReconnecting(true);
+    setHostHasNoMedia(false);
+    lastOfferAtRef.current = 0;
+    closeViewerPeer();
+    setLiveConnState('connecting');
+    setLiveRetryNonce((n) => n + 1);
+    void syncLiveFromServer();
+    window.setTimeout(() => {
+      setIsReconnecting(false);
+    }, 1500);
+  }, [closeViewerPeer, syncLiveFromServer]);
+
   // Clean up host peers on unmount
   useEffect(() => {
     return () => {
@@ -1155,14 +1245,20 @@ export function LiveVideoPage() {
 
   const handleOpenStream = (streamId: string) => {
     setActiveHostStreamId(null);
+    setConfirmDeleteLiveId(null);
     incrementLiveViews(streamId);
     setViewingStreamId(streamId);
   };
 
-  const handleDeleteReplay = (e: React.MouseEvent, streamId: string) => {
+  const handleDeleteLiveOrReplay = (e: React.MouseEvent, streamId: string) => {
     e.stopPropagation();
-    deleteLiveStream(streamId);
-    if (viewingStreamId === streamId) setViewingStreamId(null);
+    setConfirmDeleteLiveId(null);
+    removeLiveBroadcast(streamId);
+    if (viewingStreamId === streamId) {
+      closeViewerPeer();
+      setViewingStreamId(null);
+    }
+    setStreams(getLiveStreams());
   };
 
   const pickBestRecordingMime = (hasVideo: boolean): string => {
@@ -1630,10 +1726,15 @@ export function LiveVideoPage() {
           const hostUser = users.find((u) => u.id === s.hostId);
           const hostName = hostUser?.name || s.hostName;
           const hostAvatar = hostUser?.avatar ?? s.hostAvatar;
+          const canManage = canManageLiveStream(s, currentUser);
+          const isConfirming = confirmDeleteLiveId === s.id;
           return (
             <div
               key={s.id}
-              onClick={() => handleOpenStream(s.id)}
+              onClick={() => {
+                if (isConfirming) return;
+                handleOpenStream(s.id);
+              }}
               className="group bg-white dark:bg-gray-900 rounded-2xl border border-red-200 dark:border-red-900/60 overflow-hidden shadow-sm hover:shadow-md transition-all cursor-pointer"
             >
               <div className="relative h-36 bg-gradient-to-br from-slate-900 to-rose-950 flex items-center justify-center overflow-hidden">
@@ -1655,11 +1756,49 @@ export function LiveVideoPage() {
                   <Play size={11} className="fill-current" /> Watch Live
                 </span>
               </div>
-              <div className="p-3.5">
-                <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
-                <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                  {hostName} • {formatViewsCount(Math.max(s.views || 0, s.viewerCount || 1))} • {s.comments.length} comments
-                </p>
+              <div className="p-3.5 flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <h4 className="font-bold text-sm text-gray-900 dark:text-white truncate">{s.title}</h4>
+                  <p className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                    {hostName} • {formatViewsCount(Math.max(s.views || 0, s.viewerCount || 1))} • {(s.comments || []).length} comments
+                  </p>
+                </div>
+                {canManage && (
+                  <div
+                    className="flex items-center gap-1 shrink-0"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {isConfirming ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => handleDeleteLiveOrReplay(e, s.id)}
+                          className="px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold cursor-pointer"
+                          title="Confirm delete live"
+                        >
+                          Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteLiveId(null)}
+                          className="p-1 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-500 hover:text-gray-700 dark:hover:text-gray-200 cursor-pointer"
+                          title="Cancel"
+                        >
+                          <X size={13} />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteLiveId(s.id)}
+                        title="Delete live broadcast"
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           );
@@ -1712,14 +1851,48 @@ export function LiveVideoPage() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('settings')}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-bold text-gray-700 dark:text-gray-200 shadow-xs cursor-pointer self-start sm:self-auto"
-        >
-          <Settings size={15} />
-          Live Settings
-        </button>
+        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+          {isViewingLive && focusedStream && canManageLiveStream(focusedStream, currentUser) && (
+            confirmDeleteLiveId === focusedStream.id ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800">
+                <span className="text-[11px] font-bold text-red-700 dark:text-red-300">Remove?</span>
+                <button
+                  type="button"
+                  onClick={(e) => handleDeleteLiveOrReplay(e, focusedStream.id)}
+                  className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteLiveId(null)}
+                  className="p-1 rounded-lg text-gray-500 hover:bg-white/70 dark:hover:bg-gray-800 cursor-pointer"
+                  title="Cancel"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteLiveId(focusedStream.id)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 hover:bg-red-100 dark:hover:bg-red-900/60 text-xs font-bold text-red-600 dark:text-red-400 cursor-pointer"
+                title="Remove this live broadcast"
+              >
+                <Trash2 size={14} />
+                {isViewingReplay ? 'Delete Replay' : 'Remove Live'}
+              </button>
+            )
+          )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('settings')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 hover:bg-gray-50 dark:hover:bg-gray-800 text-xs font-bold text-gray-700 dark:text-gray-200 shadow-xs cursor-pointer"
+          >
+            <Settings size={15} />
+            Live Settings
+          </button>
+        </div>
       </div>
 
       {/* Show active live broadcasts immediately at the top when browsing */}
@@ -1789,15 +1962,13 @@ export function LiveVideoPage() {
                       />
                       <button
                         type="button"
-                        onClick={() => {
-                          setLiveConnState('connecting');
-                          setLiveRetryNonce((n) => n + 1);
-                        }}
-                        className="absolute bottom-3.5 right-3.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/85 text-white text-[11px] font-semibold backdrop-blur-xs cursor-pointer"
+                        onClick={handleReconnectLive}
+                        disabled={isReconnecting}
+                        className="absolute bottom-3.5 right-3.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/70 hover:bg-black/85 disabled:opacity-75 text-white text-[11px] font-semibold backdrop-blur-xs cursor-pointer"
                         title="Try upgrading to HD video & audio"
                       >
-                        <RefreshCw size={12} />
-                        Upgrade HD + Audio
+                        <RefreshCw size={12} className={isReconnecting ? 'animate-spin' : ''} />
+                        {isReconnecting ? 'Connecting HD...' : 'Upgrade HD + Audio'}
                       </button>
                     </div>
                   ) : (
@@ -1841,14 +2012,12 @@ export function LiveVideoPage() {
                         {!isViewingReplay && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setLiveConnState('connecting');
-                              setLiveRetryNonce((n) => n + 1);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer"
+                            onClick={handleReconnectLive}
+                            disabled={isReconnecting}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-75 text-white text-[11px] font-bold cursor-pointer"
                           >
-                            <RefreshCw size={12} />
-                            Reconnect Live
+                            <RefreshCw size={12} className={isReconnecting ? 'animate-spin' : ''} />
+                            {isReconnecting ? 'Reconnecting...' : 'Reconnect Live'}
                           </button>
                         )}
                       </div>
@@ -2249,7 +2418,7 @@ export function LiveVideoPage() {
                     >
                       <option value="public">🌍 Public (Everyone)</option>
                       <option value="friends">👥 Friends Only</option>
-                      <option value="only_me">🔒 Only Me (Test)</option>
+                      <option value="only_me">🔒 Only Me</option>
                     </select>
                   </div>
                 </div>
@@ -2344,15 +2513,41 @@ export function LiveVideoPage() {
                         <span>• {s.comments.length} comments</span>
                       </p>
                     </div>
-                    {s.hostId === currentUser.id && (
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteReplay(e, s.id)}
-                        title="Delete replay"
-                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                    {canManageLiveStream(s, currentUser) && (
+                      confirmDeleteLiveId === s.id ? (
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteLiveOrReplay(e, s.id)}
+                            className="px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10px] font-extrabold cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteLiveId(null)}
+                            className="p-1 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-500 cursor-pointer"
+                            title="Cancel"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteLiveId(s.id);
+                          }}
+                          title="Delete replay"
+                          className="p-1.5 rounded-lg text-gray-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer shrink-0"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )
                     )}
                   </div>
                 </div>

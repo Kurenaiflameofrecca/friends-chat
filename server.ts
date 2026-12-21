@@ -884,6 +884,24 @@ async function startServer() {
     return Array.from(map.values());
   }
 
+  // In-memory live broadcast frame relay (fallback so viewers on strict mobile NAT/firewall still see live video immediately)
+  interface LiveFrameEntry {
+    buffer: Buffer;
+    mime: string;
+    updatedAt: number;
+    seq: number;
+    hostId?: string;
+  }
+  const liveFrames = new Map<string, LiveFrameEntry>();
+  const LIVE_FRAME_TTL_MS = 20000;
+
+  function pruneLiveFrames() {
+    const cutoff = Date.now() - LIVE_FRAME_TTL_MS;
+    for (const [sid, entry] of liveFrames.entries()) {
+      if (entry.updatedAt < cutoff) liveFrames.delete(sid);
+    }
+  }
+
   function purgeDeletedFromCloudCollections(deletedSet: Set<string>) {
     if (deletedSet.size === 0) return;
     const filterNotDeleted = (arr: Array<Record<string, unknown>>) =>
@@ -898,6 +916,7 @@ async function startServer() {
     cloudStore.events = filterNotDeleted(cloudStore.events);
     cloudStore.marketplace = filterNotDeleted(cloudStore.marketplace);
     cloudStore.reports = filterNotDeleted(cloudStore.reports);
+    cloudStore.liveStreams = filterNotDeleted(cloudStore.liveStreams);
   }
 
   app.get('/api/cloud/data', (_req: Request, res: Response) => {
@@ -988,10 +1007,10 @@ async function startServer() {
     if (Array.isArray(body.liveStreams)) {
       const liveMap = new Map<string, Record<string, unknown>>();
       for (const s of cloudStore.liveStreams) {
-        if (s && typeof s.id === 'string') liveMap.set(s.id, s);
+        if (s && typeof s.id === 'string' && !deletedSet.has(s.id)) liveMap.set(s.id, s);
       }
       for (const s of body.liveStreams) {
-        if (!s || typeof s.id !== 'string') continue;
+        if (!s || typeof s.id !== 'string' || deletedSet.has(s.id)) continue;
         const prev = liveMap.get(s.id);
         if (!prev) {
           liveMap.set(s.id, s);
@@ -1056,10 +1075,19 @@ async function startServer() {
         // Ignore cleanup error
       }
     }
-    cloudStore.liveStreams = cloudStore.liveStreams.filter((s) => s?.id !== streamId);
+    // Find any feed posts tied to this live stream so they are removed too and cannot resurrect
+    const matchingPostIds = cloudStore.posts
+      .filter((p) => p && p.liveStreamId === streamId && typeof p.id === 'string')
+      .map((p) => String(p.id));
+    const newlyDeletedIds = [streamId, ...matchingPostIds];
+    cloudStore.deletedItemIds = Array.from(
+      new Set([...cloudStore.deletedItemIds, ...newlyDeletedIds])
+    ).slice(-600);
+    purgeDeletedFromCloudCollections(new Set(newlyDeletedIds));
+    liveFrames.delete(streamId);
     saveCloudStore();
     broadcastCloudUpdate();
-    res.json({ ok: true });
+    res.json({ ok: true, deletedPostIds: matchingPostIds });
   });
 
   app.post('/api/cloud/delete-item', (req: Request, res: Response) => {
@@ -1230,24 +1258,6 @@ async function startServer() {
     });
   });
 
-  // In-memory live broadcast frame relay (fallback so viewers on strict mobile NAT/firewall still see live video immediately)
-  interface LiveFrameEntry {
-    buffer: Buffer;
-    mime: string;
-    updatedAt: number;
-    seq: number;
-    hostId?: string;
-  }
-  const liveFrames = new Map<string, LiveFrameEntry>();
-  const LIVE_FRAME_TTL_MS = 20000;
-
-  function pruneLiveFrames() {
-    const cutoff = Date.now() - LIVE_FRAME_TTL_MS;
-    for (const [sid, entry] of liveFrames.entries()) {
-      if (entry.updatedAt < cutoff) liveFrames.delete(sid);
-    }
-  }
-
   app.post(
     '/api/live/frame',
     express.raw({ type: ['image/jpeg', 'image/webp', 'image/png', 'application/octet-stream'], limit: '2mb' }),
@@ -1257,6 +1267,11 @@ async function startServer() {
       const bodyBuf = Buffer.isBuffer(req.body) ? req.body : null;
       if (!streamId || !bodyBuf || bodyBuf.length < 100) {
         res.status(400).json({ ok: false, error: 'Missing streamId or frame data' });
+        return;
+      }
+      if (cloudStore.deletedItemIds.includes(streamId)) {
+        liveFrames.delete(streamId);
+        res.status(410).json({ ok: false, error: 'Stream was deleted' });
         return;
       }
       pruneLiveFrames();

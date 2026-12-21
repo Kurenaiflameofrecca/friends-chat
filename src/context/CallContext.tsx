@@ -124,7 +124,6 @@ interface CallContextType {
   acceptCall: () => Promise<void>;
   declineCall: () => void;
   endCall: () => void;
-  connectDemoPreview: () => void;
   toggleMute: () => void;
   toggleCamera: () => Promise<void>;
   retryMedia: () => Promise<void>;
@@ -1190,11 +1189,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
     resetCallState();
   }, [logCallMessage, resetCallState, sendTerminalSignal]);
 
-  const connectDemoPreview = useCallback(() => {
-    if (statusRef.current !== 'calling') return;
-    setCallStatus('connected');
-  }, []);
-
   const retryMedia = useCallback(async () => {
     const activeType = callTypeRef.current;
     const fresh = await acquireMedia(activeType);
@@ -1573,7 +1567,6 @@ export function CallProvider({ children }: { children: React.ReactNode }) {
         acceptCall,
         declineCall,
         endCall,
-        connectDemoPreview,
         toggleMute,
         toggleCamera,
         retryMedia,

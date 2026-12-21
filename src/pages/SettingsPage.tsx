@@ -1408,7 +1408,7 @@ export function SettingsPage() {
                     >
                       <option value="public">🌍 Public (Everyone)</option>
                       <option value="friends">👥 Friends Only</option>
-                      <option value="only_me">🔒 Only Me (Test)</option>
+                      <option value="only_me">🔒 Only Me</option>
                     </select>
                   </div>
 

@@ -43,8 +43,47 @@ export interface LiveStreamSession {
 }
 
 const LIVE_STORAGE_KEY = 'fc_live_streams';
+const DELETED_LIVE_STORAGE_KEY = 'fc_deleted_live_ids';
 let lastLocalLiveMutationAt = 0;
-const deletedLiveIds = new Set<string>();
+
+function loadDeletedLiveIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DELETED_LIVE_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((x): x is string => typeof x === 'string' && x.length > 0))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+const deletedLiveIds = loadDeletedLiveIds();
+
+function persistDeletedLiveIds(): void {
+  try {
+    const trimmed = Array.from(deletedLiveIds).slice(-300);
+    localStorage.setItem(DELETED_LIVE_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+export function isLiveStreamDeleted(streamId: string): boolean {
+  return deletedLiveIds.has(streamId);
+}
+
+export function markDeletedLiveIds(ids: string[]): void {
+  let changed = false;
+  for (const id of ids) {
+    if (typeof id === 'string' && id.trim() && !deletedLiveIds.has(id)) {
+      deletedLiveIds.add(id);
+      changed = true;
+    }
+  }
+  if (changed) persistDeletedLiveIds();
+}
 
 function emitLiveChanged() {
   window.dispatchEvent(new CustomEvent('fc:live-changed'));
@@ -52,18 +91,26 @@ function emitLiveChanged() {
 
 function pushLiveStreamsCloud(streams: LiveStreamSession[]): void {
   try {
+    const filtered = streams.filter((s) => s && s.id && !deletedLiveIds.has(s.id)).slice(0, 50);
     void fetch('/api/cloud/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ liveStreams: streams.slice(0, 50) }),
+      body: JSON.stringify({
+        liveStreams: filtered,
+        deletedItemIds: Array.from(deletedLiveIds).slice(-200),
+      }),
     }).catch(() => {});
   } catch {
     // Ignore network sync error
   }
 }
 
+export function canManageLiveStream(stream: LiveStreamSession, user: User): boolean {
+  return stream.hostId === user.id || Boolean(user.isFounder) || Boolean(user.isAdmin);
+}
+
 export function canViewLiveStream(stream: LiveStreamSession, viewer: User): boolean {
-  if (stream.hostId === viewer.id) return true;
+  if (stream.hostId === viewer.id || viewer.isFounder || viewer.isAdmin) return true;
   if (stream.audience === 'only_me') return false;
   if (stream.audience === 'friends') {
     return (
@@ -78,14 +125,29 @@ export function canViewLiveStream(stream: LiveStreamSession, viewer: User): bool
 export function getLiveStreams(): LiveStreamSession[] {
   try {
     const raw = localStorage.getItem(LIVE_STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as LiveStreamSession[]) : [];
+    const parsed = raw ? (JSON.parse(raw) as LiveStreamSession[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((s) => s && s.id && !deletedLiveIds.has(s.id))
+      .map((s) => ({
+        ...s,
+        comments: Array.isArray(s.comments) ? s.comments : [],
+        recentReactions: Array.isArray(s.recentReactions) ? s.recentReactions : [],
+      }));
   } catch {
     return [];
   }
 }
 
-export function applyCloudLiveStreams(streams: LiveStreamSession[]): void {
+export function applyCloudLiveStreams(
+  streams: LiveStreamSession[],
+  serverDeletedIds?: string[]
+): void {
   try {
+    if (Array.isArray(serverDeletedIds) && serverDeletedIds.length > 0) {
+      markDeletedLiveIds(serverDeletedIds);
+    }
+
     const localStreams = getLiveStreams();
     const localById = new Map<string, LiveStreamSession>();
     for (const ls of localStreams) {
@@ -97,9 +159,13 @@ export function applyCloudLiveStreams(streams: LiveStreamSession[]): void {
       .filter((s) => s && s.id && !deletedLiveIds.has(s.id))
       .map((s) => {
         const local = localById.get(s.id);
-        if (!local) return s;
+        const safeComments = Array.isArray(s.comments) ? s.comments : [];
+        const safeReactions = Array.isArray(s.recentReactions) ? s.recentReactions : [];
+        if (!local) return { ...s, comments: safeComments, recentReactions: safeReactions };
         return {
           ...s,
+          comments: safeComments,
+          recentReactions: safeReactions,
           status: local.status === 'ended' || s.status === 'ended' ? ('ended' as const) : ('live' as const),
           endedAt: s.endedAt || local.endedAt,
           durationSec: Math.max(s.durationSec || 0, local.durationSec || 0) || undefined,
@@ -124,6 +190,8 @@ export function applyCloudLiveStreams(streams: LiveStreamSession[]): void {
               ? {
                   ...existing,
                   ...ls,
+                  comments: Array.isArray(ls.comments) ? ls.comments : existing.comments,
+                  recentReactions: Array.isArray(ls.recentReactions) ? ls.recentReactions : existing.recentReactions,
                   recordingUrl: ls.recordingUrl || existing.recordingUrl,
                   recordingMime: ls.recordingMime || existing.recordingMime,
                   thumbnailUrl: ls.thumbnailUrl || existing.thumbnailUrl,
@@ -137,9 +205,11 @@ export function applyCloudLiveStreams(streams: LiveStreamSession[]): void {
       );
     }
 
-    const sliced = nextStreams.slice(0, 50);
-    if (JSON.stringify(localStreams) !== JSON.stringify(sliced)) {
-      localStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(sliced));
+    const sliced = nextStreams.filter((s) => !deletedLiveIds.has(s.id)).slice(0, 50);
+    const rawLocal = localStorage.getItem(LIVE_STORAGE_KEY) || '[]';
+    const nextJson = JSON.stringify(sliced);
+    if (rawLocal !== nextJson) {
+      localStorage.setItem(LIVE_STORAGE_KEY, nextJson);
       emitLiveChanged();
     }
   } catch (err) {
@@ -150,7 +220,7 @@ export function applyCloudLiveStreams(streams: LiveStreamSession[]): void {
 export function saveLiveStreams(streams: LiveStreamSession[]): void {
   try {
     lastLocalLiveMutationAt = Date.now();
-    const sliced = streams.slice(0, 50);
+    const sliced = streams.filter((s) => s && s.id && !deletedLiveIds.has(s.id)).slice(0, 50);
     localStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(sliced));
     emitLiveChanged();
     pushLiveStreamsCloud(sliced);
@@ -253,11 +323,13 @@ export function incrementLiveViews(streamId: string): void {
 
 export function deleteLiveStream(streamId: string): void {
   deletedLiveIds.add(streamId);
+  persistDeletedLiveIds();
   lastLocalLiveMutationAt = Date.now();
   const next = getLiveStreams().filter((s) => s.id !== streamId);
   try {
     localStorage.setItem(LIVE_STORAGE_KEY, JSON.stringify(next.slice(0, 50)));
     emitLiveChanged();
+    window.dispatchEvent(new CustomEvent('fc-cloud-updated'));
     void fetch('/api/cloud/delete-live', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

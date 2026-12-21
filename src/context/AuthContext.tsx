@@ -11,7 +11,7 @@ import {
   unhideDeviceAccount,
   rememberDeviceAccount,
 } from '../utils/settingsStore';
-import { getLiveStreams, applyCloudLiveStreams } from '../utils/liveStore';
+import { getLiveStreams, applyCloudLiveStreams, deleteLiveStream } from '../utils/liveStore';
 
 export interface RegisterPayload {
   name?: string;
@@ -141,6 +141,7 @@ interface AuthContextType {
     privacy?: 'public' | 'friends' | 'only_me',
     videoUrl?: string
   ) => void;
+  removeLiveBroadcast: (streamId: string) => void;
   likePost: (postId: string) => void;
   reactToPost: (postId: string, reaction: ReactionType) => void;
   voteOnPoll: (postId: string, optionIndex: number) => void;
@@ -851,8 +852,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           if (Array.isArray(cloudData.liveStreams)) {
             const localLive = getLiveStreams();
-            if (JSON.stringify(localLive) !== JSON.stringify(cloudData.liveStreams)) {
-              applyCloudLiveStreams(cloudData.liveStreams as never);
+            const hasDeletedMatch = localLive.some((s) => deletedItemSet.has(s.id));
+            if (hasDeletedMatch || JSON.stringify(localLive) !== JSON.stringify(cloudData.liveStreams)) {
+              applyCloudLiveStreams(cloudData.liveStreams as never, allDeletedItems);
             }
           }
           if (changed) {
@@ -1550,6 +1552,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshData();
   };
 
+  const removeLiveBroadcast = (streamId: string) => {
+    deleteLiveStream(streamId);
+    const matchingPostIds = db
+      .getPosts()
+      .filter((p) => p.liveStreamId === streamId)
+      .map((p) => p.id);
+    for (const pid of matchingPostIds) {
+      db.deletePost(pid);
+    }
+    refreshData();
+    window.dispatchEvent(new CustomEvent('fc-cloud-updated'));
+  };
+
   const updatePost = (
     postId: string,
     updates: Partial<Pick<Post, 'content' | 'privacy' | 'media' | 'image' | 'videoUrl' | 'isPinned' | 'isFounderUpdate'>>
@@ -2182,6 +2197,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       updateUserProfile,
       createPost,
       upsertLivePost,
+      removeLiveBroadcast,
       likePost,
       reactToPost,
       voteOnPoll,

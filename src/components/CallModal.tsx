@@ -11,7 +11,6 @@ import {
   Maximize2,
   X,
   AlertCircle,
-  Sparkles,
   ExternalLink,
   PenTool,
   Volume2,
@@ -52,7 +51,6 @@ export function CallModal() {
     acceptCall,
     declineCall,
     endCall,
-    connectDemoPreview,
     toggleMute,
     toggleCamera,
     retryMedia,
@@ -490,25 +488,15 @@ export function CallModal() {
                     </p>
                   </div>
 
-                  {callStatus === 'calling' && (
+                  {callStatus === 'calling' && isRingtoneBlocked && (
                     <div className="flex flex-wrap items-center justify-center gap-2">
-                      {isRingtoneBlocked && (
-                        <button
-                          type="button"
-                          onClick={unlockRingtoneSound}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-xs font-semibold text-amber-300 border border-amber-400/30 transition-colors cursor-pointer"
-                        >
-                          <Volume2 size={13} />
-                          <span>Enable Ringtone Sound</span>
-                        </button>
-                      )}
                       <button
                         type="button"
-                        onClick={connectDemoPreview}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-blue-300 border border-white/15 transition-colors cursor-pointer"
+                        onClick={unlockRingtoneSound}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 text-xs font-semibold text-amber-300 border border-amber-400/30 transition-colors cursor-pointer"
                       >
-                        <Sparkles size={13} className="text-amber-300" />
-                        <span>Preview Call Now (Solo Test)</span>
+                        <Volume2 size={13} />
+                        <span>Enable Ringtone Sound</span>
                       </button>
                     </div>
                   )}
