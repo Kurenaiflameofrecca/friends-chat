@@ -44,6 +44,8 @@ export function LivePostEmbed({ post }: { post: Post }) {
     findMatchingLiveSession(post, getLiveStreams())
   );
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState('');
+  const [livePreviewFrameUrl, setLivePreviewFrameUrl] = useState('');
+  const liveFrameBlobRef = useRef('');
   const countedPlayRef = useRef(false);
 
   // Keep session & views synced live across tabs / cloud updates
@@ -98,6 +100,61 @@ export function LivePostEmbed({ post }: { post: Post }) {
     : durationFallbackMatch?.[1] || '00:00';
   const viewsCount = session ? Math.max(session.views || 0, session.viewerCount || 0) : 1;
   const isLiveNow = session?.status === 'live';
+
+  // Stream live updating frame previews right inside the News Feed card while broadcast is live
+  useEffect(() => {
+    const clearLiveFrame = () => {
+      if (liveFrameBlobRef.current) {
+        URL.revokeObjectURL(liveFrameBlobRef.current);
+        liveFrameBlobRef.current = '';
+      }
+      setLivePreviewFrameUrl('');
+    };
+
+    if (!isLiveNow || !session?.id) {
+      clearLiveFrame();
+      return;
+    }
+
+    let cancelled = false;
+    let fetching = false;
+    const sid = session.id;
+
+    const pull = async () => {
+      if (cancelled || fetching) return;
+      fetching = true;
+      try {
+        const res = await fetch(`/api/live/frame/${encodeURIComponent(sid)}?_=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const blob = await res.blob();
+        if (cancelled || blob.size < 100) return;
+        const nextUrl = URL.createObjectURL(blob);
+        const prevUrl = liveFrameBlobRef.current;
+        liveFrameBlobRef.current = nextUrl;
+        setLivePreviewFrameUrl(nextUrl);
+        if (prevUrl) {
+          window.setTimeout(() => URL.revokeObjectURL(prevUrl), 400);
+        }
+      } catch {
+        // Ignore transient network hiccup
+      } finally {
+        fetching = false;
+      }
+    };
+
+    void pull();
+    const timer = window.setInterval(() => {
+      void pull();
+    }, 1800);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      clearLiveFrame();
+    };
+  }, [isLiveNow, session?.id]);
 
   // Real inline video player when replay URL exists
   if (resolvedVideoUrl && !isAudioOnly) {
@@ -182,12 +239,12 @@ export function LivePostEmbed({ post }: { post: Post }) {
       }}
       className="relative mt-2 aspect-video max-h-[420px] w-full bg-gradient-to-br from-slate-900 via-gray-900 to-rose-950/90 overflow-hidden cursor-pointer group flex items-center justify-center"
     >
-      {thumbnail && (
+      {(livePreviewFrameUrl || thumbnail) && (
         <img
-          src={thumbnail}
+          src={isLiveNow && livePreviewFrameUrl ? livePreviewFrameUrl : thumbnail}
           alt={session?.title || 'Live video thumbnail'}
           referrerPolicy="no-referrer"
-          className="absolute inset-0 w-full h-full object-cover opacity-80 group-hover:scale-105 transition-transform duration-300"
+          className="absolute inset-0 w-full h-full object-cover opacity-90 group-hover:scale-105 transition-transform duration-300"
         />
       )}
       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/25 to-black/45" />
@@ -211,7 +268,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
 
       {/* Center Play Overlay */}
       <div className="relative z-10 flex flex-col items-center gap-2.5 px-4 text-center">
-        {!thumbnail && (
+        {!(isLiveNow && livePreviewFrameUrl) && !thumbnail && (
           <Avatar
             src={post.author.avatar}
             alt={post.author.name}
@@ -227,7 +284,7 @@ export function LivePostEmbed({ post }: { post: Post }) {
             {session?.title || `${post.author.name}'s Live Stream`}
           </p>
           <p className="text-gray-200 text-xs mt-0.5 drop-shadow">
-            {isLiveNow ? 'Click to watch live' : 'Click to watch replay in Live Video'}
+            {isLiveNow ? 'Tap to watch live with sound' : 'Click to watch replay in Live Video'}
           </p>
         </div>
       </div>

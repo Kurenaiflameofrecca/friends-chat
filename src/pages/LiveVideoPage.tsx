@@ -71,6 +71,7 @@ export function LiveVideoPage() {
     currentUser,
     users,
     createPost,
+    upsertLivePost,
     setActiveTab,
     watchLiveStreamId,
     setWatchLiveStreamId,
@@ -1451,12 +1452,13 @@ export function LiveVideoPage() {
         const finalThumb = thumbnailRef.current || captureVideoThumbnail() || undefined;
         void stopAndSaveRecording(pendingHostId).then((saved) => {
           const ended = endLiveStream(pendingHostId, elapsed, saved.url, saved.mime, finalThumb);
-          if (autoSavePostRef.current && ended) {
-            createPost(
+          if ((autoSavePostRef.current || ended?.audience === 'public') && ended) {
+            upsertLivePost(
+              ended.id,
               `🔴 Went live: "${ended.title}" (${formatLiveDuration(elapsed)} • ${formatViewsCount(ended.views || ended.viewerCount)})${ended.description ? `\n${ended.description}` : ''}`,
               finalThumb,
               ended.audience,
-              { liveStreamId: ended.id, videoUrl: saved.url }
+              saved.url
             );
           }
         });
@@ -1495,6 +1497,15 @@ export function LiveVideoPage() {
     setViewingStreamId(null);
     setLiveSeconds(0);
     liveStartRef.current = Date.now();
+    // Publish directly to the News Feed right away so Public/Friends viewers see it live while broadcasting
+    if (autoSavePost || audience === 'public') {
+      upsertLivePost(
+        created.id,
+        `🔴 LIVE NOW: "${created.title}"${created.description ? `\n${created.description}` : ''}`,
+        initialThumb || undefined,
+        audience
+      );
+    }
     if (prefs.liveNotifyFriends) {
       notifyUsersWentLive(created.id, created.title, audience);
     }
@@ -1540,12 +1551,13 @@ export function LiveVideoPage() {
       const saved = await stopAndSaveRecording(endingId);
       const ended = endLiveStream(endingId, elapsed, saved.url, saved.mime, finalThumb);
       setIsSavingReplay(false);
-      if (autoSavePost && ended) {
-        createPost(
+      if ((autoSavePost || ended?.audience === 'public') && ended) {
+        upsertLivePost(
+          ended.id,
           `🔴 Went live: "${ended.title}" (${formatLiveDuration(elapsed)} • ${formatViewsCount(ended.views || ended.viewerCount)})${ended.description ? `\n${ended.description}` : ''}`,
           finalThumb,
           ended.audience,
-          { liveStreamId: ended.id, videoUrl: saved.url }
+          saved.url
         );
       }
     }

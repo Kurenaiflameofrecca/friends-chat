@@ -134,6 +134,13 @@ interface AuthContextType {
     privacy?: 'public' | 'friends' | 'only_me',
     extra?: Partial<Pick<Post, 'liveStreamId' | 'videoUrl' | 'media' | 'bgStyle' | 'feeling' | 'poll' | 'groupId' | 'pageId' | 'isPinned' | 'isFounderUpdate'>>
   ) => void;
+  upsertLivePost: (
+    liveStreamId: string,
+    content: string,
+    image?: string,
+    privacy?: 'public' | 'friends' | 'only_me',
+    videoUrl?: string
+  ) => void;
   likePost: (postId: string) => void;
   reactToPost: (postId: string, reaction: ReactionType) => void;
   voteOnPoll: (postId: string, optionIndex: number) => void;
@@ -1362,6 +1369,54 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshData();
   };
 
+  const upsertLivePost = (
+    liveStreamId: string,
+    content: string,
+    image?: string,
+    privacy: 'public' | 'friends' | 'only_me' = 'public',
+    videoUrl?: string
+  ) => {
+    const allPosts = db.getPosts();
+    const existingIdx = allPosts.findIndex((p) => p.liveStreamId === liveStreamId);
+    const nowIso = new Date().toISOString();
+    if (existingIdx !== -1) {
+      const existing = allPosts[existingIdx];
+      allPosts[existingIdx] = {
+        ...existing,
+        content,
+        image: image || existing.image,
+        videoUrl: videoUrl || existing.videoUrl,
+        privacy,
+        updatedAt: nowIso,
+      } as Post;
+      db.savePosts(allPosts);
+      refreshData();
+      return;
+    }
+
+    const newPost: Post = {
+      id: `post_live_${liveStreamId}`,
+      userId: currentUser.id,
+      author: {
+        id: currentUser.id,
+        name: currentUser.name,
+        username: currentUser.username,
+        avatar: currentUser.avatar,
+      },
+      content,
+      image,
+      videoUrl,
+      liveStreamId,
+      createdAt: nowIso,
+      likes: [],
+      commentsCount: 0,
+      sharesCount: 0,
+      privacy,
+    };
+    db.addPost(newPost);
+    refreshData();
+  };
+
   const voteOnPoll = (postId: string, optionIndex: number) => {
     const allPosts = db.getPosts();
     const post = allPosts.find((p) => p.id === postId);
@@ -2126,6 +2181,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       switchUser,
       updateUserProfile,
       createPost,
+      upsertLivePost,
       likePost,
       reactToPost,
       voteOnPoll,
