@@ -15,11 +15,13 @@ import {
   Sparkles,
   Radio,
   LayoutGrid,
+  QrCode,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
 import { FounderBadge } from './FounderBadge';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ShareQRModal } from './ShareQRModal';
 import { canViewLiveStream, useLiveStreams } from '../utils/liveStore';
 
 interface NavbarProps {
@@ -49,6 +51,7 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
 
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showNotifMenu, setShowNotifMenu] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
   const rightActionsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -411,6 +414,20 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
                 <button
                   type="button"
                   onClick={() => {
+                    setShowQrModal(true);
+                    setShowUserMenu(false);
+                  }}
+                  className="w-full flex items-center gap-3 p-2.5 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl text-sm text-slate-800 dark:text-slate-200 font-semibold transition-colors cursor-pointer"
+                >
+                  <div className="w-8 h-8 rounded-full bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center text-blue-600 dark:text-blue-400">
+                    <QrCode size={16} />
+                  </div>
+                  Share App QR Code
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     setActiveTab('settings');
                     setShowUserMenu(false);
                   }}
@@ -440,6 +457,7 @@ export function Navbar({ onOpenSearch, onOpenMenu }: NavbarProps) {
           )}
         </div>
       </div>
+      <ShareQRModal isOpen={showQrModal} onClose={() => setShowQrModal(false)} />
     </header>
   );
 }

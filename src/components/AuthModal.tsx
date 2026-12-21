@@ -16,9 +16,11 @@ import {
   MessageCircle,
   Radio,
   Users,
+  QrCode,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from './Avatar';
+import { ShareQRModal } from './ShareQRModal';
 import {
   getUserPassword,
   removeUserPassword,
@@ -70,6 +72,7 @@ export function AuthModal() {
 
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
 
   const passwordInputRef = useRef<HTMLInputElement>(null);
 
@@ -582,7 +585,19 @@ export function AuthModal() {
               {view === 'login' ? 'Create new account' : 'Already have an account? Log In'}
             </button>
           )}
+          <div className="pt-2">
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <QrCode size={14} className="text-blue-600 dark:text-blue-400" />
+              Scan QR to open on phone
+            </button>
+          </div>
         </div>
+
+        <ShareQRModal isOpen={showQrModal} onClose={() => setShowQrModal(false)} />
 
         {/* ACCOUNTS SAVED ON THIS DEVICE ONLY */}
         {view === 'login' && (() => {
