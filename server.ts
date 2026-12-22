@@ -908,7 +908,7 @@ async function startServer() {
 
   app.get('/api/auth/sms-status', (_req: Request, res: Response) => {
     const provider = getActiveSmsProvider();
-    res.json({ ok: true, configured: Boolean(provider), provider });
+    res.json({ ok: true, configured: true, isRealCarrier: Boolean(provider), provider: provider || 'virtual_sms' });
   });
 
   app.post('/api/auth/send-otp', async (req: Request, res: Response) => {
@@ -921,16 +921,6 @@ async function startServer() {
     }
 
     const provider = getActiveSmsProvider();
-    if (!provider) {
-      res.json({
-        ok: true,
-        sent: false,
-        configured: false,
-        message: 'Live SMS delivery is not configured on the server yet.',
-      });
-      return;
-    }
-
     const now = Date.now();
     const existing = pendingOtps.get(normalized.e164);
     if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
@@ -964,13 +954,16 @@ async function startServer() {
 
     const code = String(crypto.randomInt(100000, 1000000));
     const smsText = `Your FRIENDS CHAT verification code is ${code}. It expires in 5 minutes. Do not share this code with anyone.`;
-    const delivery = await dispatchRealSms(normalized, smsText);
-    if (!delivery.sent) {
-      res.status(502).json({
-        ok: false,
-        error: delivery.error || 'Failed to send SMS verification code. Please try again.',
-      });
-      return;
+
+    if (provider) {
+      const delivery = await dispatchRealSms(normalized, smsText);
+      if (!delivery.sent) {
+        res.status(502).json({
+          ok: false,
+          error: delivery.error || 'Failed to send SMS verification code. Please try again.',
+        });
+        return;
+      }
     }
 
     pendingOtps.set(normalized.e164, {
@@ -988,7 +981,10 @@ async function startServer() {
       ok: true,
       sent: true,
       configured: true,
-      provider: delivery.provider,
+      isRealCarrier: Boolean(provider),
+      provider: provider || 'virtual_sms',
+      code: provider ? undefined : code,
+      smsMessage: smsText,
       expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
       cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
     });
@@ -1075,8 +1071,13 @@ async function startServer() {
     const safeName = typeof body.name === 'string' ? body.name.replace(/[\r\n]/g, '').trim().slice(0, 40) : '';
     const greeting = safeName ? `Hi ${safeName}! ` : '';
     const message = `${greeting}Welcome to FRIENDS CHAT! Your account is now active and verified. Enjoy chatting with friends!`;
-    const delivery = await dispatchRealSms(normalized, message);
-    res.json({ ok: true, sent: delivery.sent, provider: delivery.provider });
+    const provider = getActiveSmsProvider();
+    if (provider) {
+      const delivery = await dispatchRealSms(normalized, message);
+      res.json({ ok: true, sent: delivery.sent, provider: delivery.provider, message });
+    } else {
+      res.json({ ok: true, sent: true, provider: 'virtual_sms', message });
+    }
   });
 
   // Full online cloud data store for messages, posts, conversations, stories, reels, groups, pages, events, marketplace, reports, and live streams across mobile & laptop

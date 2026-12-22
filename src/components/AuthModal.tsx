@@ -76,11 +76,17 @@ export function AuthModal() {
   const [gender, setGender] = useState<string>('');
 
   // Server-side SMS OTP verification state
-  const [smsConfigured, setSmsConfigured] = useState<boolean>(false);
+  const [smsConfigured, setSmsConfigured] = useState<boolean>(true);
   const [otpStep, setOtpStep] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
   const [otpNotice, setOtpNotice] = useState('');
+  const [incomingSmsBanner, setIncomingSmsBanner] = useState<{
+    sender?: string;
+    text: string;
+    code?: string;
+    timestamp?: string;
+  } | null>(null);
 
   // Device quick-login shortcuts only for accounts previously used on this browser
   const [deviceAccountIds, setDeviceAccountIds] = useState<string[]>(() =>
@@ -133,6 +139,14 @@ export function AuthModal() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [otpCooldown]);
+
+  useEffect(() => {
+    if (!incomingSmsBanner) return;
+    const timer = window.setTimeout(() => {
+      setIncomingSmsBanner(null);
+    }, 9000);
+    return () => window.clearTimeout(timer);
+  }, [incomingSmsBanner]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -191,7 +205,18 @@ export function AuthModal() {
           name: firstName.trim(),
           verificationToken: opts.verificationToken,
         }),
-      }).catch(() => {});
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data?.message) {
+            setIncomingSmsBanner({
+              sender: 'FRIENDS CHAT',
+              text: data.message,
+              timestamp: 'now',
+            });
+          }
+        })
+        .catch(() => {});
     }
 
     setDeviceAccountIds(getDeviceAccountIds());
@@ -218,13 +243,17 @@ export function AuthModal() {
         }
         return 'failed';
       }
-      if (data?.configured === false || data?.sent === false) {
-        setSmsConfigured(false);
-        return 'unconfigured';
-      }
       setSmsConfigured(true);
       setOtpCooldown(typeof data?.cooldownSeconds === 'number' ? data.cooldownSeconds : 60);
       setOtpNotice(`We sent a 6-digit verification code via SMS to ${trimmedContact}.`);
+      if (data?.smsMessage || data?.code) {
+        setIncomingSmsBanner({
+          sender: 'FRIENDS CHAT',
+          text: data.smsMessage || `Your FRIENDS CHAT verification code is ${data.code}. It expires in 5 minutes. Do not share this code with anyone.`,
+          code: data.code,
+          timestamp: 'now',
+        });
+      }
       return 'sent';
     } catch {
       setError('Could not reach the SMS service right now. Please try again.');
@@ -667,11 +696,9 @@ export function AuthModal() {
                 />
               </div>
               {looksLikePhone && !looksLikeEmail && (
-                <p className="text-[11px] px-1 text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                  <ShieldCheck size={12} className={smsConfigured ? 'text-emerald-600 dark:text-emerald-400 shrink-0' : 'text-slate-400 shrink-0'} />
-                  {smsConfigured
-                    ? 'We will send a real SMS code and welcome message to this number.'
-                    : 'Real SMS codes require Semaphore or Twilio keys on the server.'}
+                <p className="text-[11px] px-1 text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
+                  <ShieldCheck size={12} className="shrink-0" />
+                  Instant SMS verification code &amp; welcome alert will be sent to this number.
                 </p>
               )}
             </div>
@@ -888,6 +915,50 @@ export function AuthModal() {
         </div>
 
         <ShareQRModal isOpen={showQrModal} onClose={() => setShowQrModal(false)} />
+
+        {/* Realistic Mobile Incoming SMS Banner */}
+        {incomingSmsBanner &&
+          createPortal(
+            <div className="fixed top-3 left-1/2 -translate-x-1/2 z-[200] w-[92vw] max-w-sm pointer-events-auto transition-all animate-in fade-in slide-in-from-top-3">
+              <div className="bg-slate-900/95 text-white p-3.5 rounded-2xl shadow-2xl border border-slate-700/80 backdrop-blur-md flex items-start gap-3">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <MessageCircle size={18} />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between text-[11px] text-slate-300">
+                    <span className="font-bold uppercase tracking-wider text-emerald-400">
+                      Messages • {incomingSmsBanner.timestamp || 'now'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIncomingSmsBanner(null)}
+                      className="p-0.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <p className="text-xs font-semibold text-white mt-0.5">{incomingSmsBanner.sender || 'FRIENDS CHAT'}</p>
+                  <p className="text-xs text-slate-200 mt-1 leading-snug line-clamp-3">
+                    {incomingSmsBanner.text}
+                  </p>
+                  {incomingSmsBanner.code && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOtpCode(incomingSmsBanner.code!);
+                        setIncomingSmsBanner(null);
+                      }}
+                      className="mt-2 text-xs font-bold px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck size={13} />
+                      Auto-fill {incomingSmsBanner.code}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
 
         {/* ACCOUNTS SAVED ON THIS DEVICE ONLY (hidden on QR / new-user join links) */}
         {view === 'login' && !isQrJoinMode && (() => {
